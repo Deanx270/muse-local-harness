@@ -290,9 +290,15 @@ impl AppConfig {
                     allowed.push(h);
                 }
             } else {
-                let with_agent_port = format!("{h}:{}", self.agent_port);
-                if !allowed.contains(&with_agent_port) {
-                    allowed.push(with_agent_port);
+                // Allow bare hostname & :443 (for Tailscale Serve HTTPS) plus explicit agent/tailscale ports.
+                for candidate in [
+                    h.clone(),
+                    format!("{h}:443"),
+                    format!("{h}:{}", self.agent_port),
+                ] {
+                    if !allowed.contains(&candidate) {
+                        allowed.push(candidate);
+                    }
                 }
                 if let Some(p) = ts_port {
                     let with_ts_port = format!("{h}:{p}");
@@ -491,9 +497,10 @@ mod tests {
             ..Default::default()
         };
         assert!(ok.validate().is_ok());
-        assert!(ok
-            .allowed_agent_host_headers()
-            .contains(&"dean.tail37666f.ts.net:18790".to_string()));
+        let allowed = ok.allowed_agent_host_headers();
+        assert!(allowed.contains(&"dean.tail37666f.ts.net".to_string()));
+        assert!(allowed.contains(&"dean.tail37666f.ts.net:443".to_string()));
+        assert!(allowed.contains(&"dean.tail37666f.ts.net:18790".to_string()));
 
         for bad in ["127.0.0.1", "localhost", "0.0.0.0"] {
             let cfg = AppConfig {

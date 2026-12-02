@@ -128,12 +128,28 @@ async fn require_agent_session(
         }
     }
 
+    let raw_auth = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let auth_scheme = raw_auth
+        .and_then(|s| s.split_whitespace().next())
+        .map(|s| s.to_string());
+    let bearer_len = raw_auth
+        .and_then(extract_bearer_token)
+        .map(|t| t.len());
+
     state.audit.log(
         "agent_auth_required",
         "agent",
         "anonymous",
         "denied",
-        json!({ "path": req.uri().path() }),
+        json!({
+            "path": req.uri().path(),
+            "has_authorization": raw_auth.is_some(),
+            "auth_scheme": auth_scheme,
+            "bearer_len": bearer_len,
+        }),
     );
 
     if is_api {

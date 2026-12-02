@@ -218,6 +218,8 @@ async fn agent_api_accepts_bearer_token_and_tailscale_host_header() {
     for host in [
         "musebridge.local:18790",
         "100.64.1.2:18790",
+        "dean.tail37666f.ts.net",
+        "dean.tail37666f.ts.net:443",
         "dean.tail37666f.ts.net:18790",
     ] {
         let req = Request::builder()
