@@ -10,10 +10,12 @@ argon2 = "0.5"
 axum = { version = "0.8", features = ["form", "json", "query"] }
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
+ignore = "0.4"
 rand = "0.8"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+similar = "2.6"
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
@@ -21,6 +23,14 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.12", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 http-body-util = "0.1"

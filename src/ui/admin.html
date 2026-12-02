@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muse Local Harness — Human Admin Control Panel</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 20px auto; padding: 0 16px; line-height: 1.45; }
+  .card { border: 1px solid #8884; border-radius: 8px; padding: 16px; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .banner-warn { background: #fff3cd; color: #5c3c00; border: 1px solid #ffca2c; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
+  .danger { background: #b00020; color: #fff; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-weight: 600; }
+  .primary { background: #0b57d0; color: #fff; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-weight: 600; }
+  .secondary { padding: 7px 12px; border-radius: 5px; cursor: pointer; }
+  label { display: block; font-weight: 600; margin-top: 8px; font-size: 0.92rem; }
+  input, select, textarea { width: 100%; padding: 7px; margin-top: 4px; box-sizing: border-box; }
+  pre { background: #1e1e1e12; border: 1px solid #8884; padding: 10px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; max-height: 360px; overflow-y: auto; font-size: 0.88rem; }
+  .diff-add { color: #116329; background: #dafbe1; display: block; }
+  .diff-del { color: #82071e; background: #ffebe9; display: block; }
+  .diff-hdr { color: #0550ae; font-weight: 600; display: block; }
+  .hidden { display: none; }
+  dialog { max-width: 480px; border-radius: 8px; border: 1px solid #8886; padding: 20px; }
+</style>
+</head>
+<body>
+<header style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+  <div>
+    <h1 style="margin:0;">Muse Local Harness — Human Admin Control Panel</h1>
+    <p style="margin:4px 0;">
+      <strong>Mode:</strong> <span id="adm-mode">-</span> |
+      <strong>Read-Only:</strong> <span id="adm-ro">-</span> |
+      <strong>Policy:</strong> <span id="adm-policy">-</span> |
+      <strong>Active Cost:</strong> $<span id="adm-cost">0.0000</span>
+    </p>
+  </div>
+  <button type="button" id="kill-btn" class="danger">Kill Active Job</button>
+</header>
+
+<div id="dns-warning-banner" class="banner-warn hidden"></div>
+
+<section class="card" id="manual-handoff-section">
+  <h2>Manual Handoff Inbox ($0 Mode A)</h2>
+  <div id="handoff-empty">No task currently waiting for manual handoff.</div>
+  <div id="handoff-active" class="hidden">
+    <p><strong>Task ID:</strong> <span id="mh-task-id"></span> | <strong>Root:</strong> <span id="mh-root"></span></p>
+    <button type="button" id="mh-copy-btn" class="primary">Copy Brief to Clipboard</button>
+    <span id="mh-copy-msg" style="margin-left:8px;"></span>
+    <pre id="mh-brief"></pre>
+    <label for="mh-notes">Optional Operator Notes</label>
+    <textarea id="mh-notes" rows="3" placeholder="Notes on changes made..."></textarea>
+    <button type="button" id="mh-complete-btn" class="primary" style="margin-top:8px;">Capture Git Diff &amp; Verify</button>
+  </div>
+</section>
+
+<section class="card" id="escalation-section" class="hidden">
+  <h2>3-Strike Escalation Brief</h2>
+  <div id="escalation-empty">No escalated tasks.</div>
+  <div id="escalation-active" class="hidden">
+    <button type="button" id="esc-copy-btn" class="primary">Copy ESCALATION.md</button>
+    <pre id="esc-content"></pre>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Approval Queue</h2>
+  <div id="approvals-list">Loading...</div>
+</section>
+
+<div class="grid">
+  <section class="card">
+    <h2>Safety Policy &amp; Project Roots</h2>
+    <label><input type="checkbox" id="cfg-read-only" style="width:auto;"> Safe Read-Only Mode (blocks all writes)</label>
+    <label for="cfg-approval-mode">Approval Mode</label>
+    <select id="cfg-approval-mode">
+      <option value="strict">Strict (Default — ask before writes/commands/worker)</option>
+      <option value="cautious_auto_approve">Cautious Auto-Approve</option>
+    </select>
+    <label for="cfg-roots">Named Project Roots (one per line: <code>name=C:\path\to\repo</code>)</label>
+    <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
+    <label for="cfg-allowlist">Allowlisted Commands (one prefix per line)</label>
+    <textarea id="cfg-allowlist" rows="4"></textarea>
+    <button type="button" id="save-policy-btn" class="primary" style="margin-top:10px;">Save Policy &amp; Roots</button>
+    <p id="policy-save-msg"></p>
+  </section>
+
+  <section class="card">
+    <h2>Optional Built-in Worker API &amp; Graphify</h2>
+    <p><strong>Configured Key:</strong> <span id="key-masked">(none — Manual Handoff Mode)</span></p>
+    <label for="worker-key-input">Worker API Key (saved only to secrets.json; never returned)</label>
+    <input type="password" id="worker-key-input" placeholder="Paste API key or leave blank">
+    <div style="display:flex; gap:8px; margin-top:8px;">
+      <button type="button" id="save-key-btn" class="primary">Save API Key</button>
+      <button type="button" id="clear-key-btn" class="secondary">Clear Key ($0 Manual Mode)</button>
+    </div>
+    <label for="cfg-base-url">Base URL</label>
+    <input type="text" id="cfg-base-url" value="https://api.deepseek.com/v1">
+    <label for="cfg-model">Model</label>
+    <input type="text" id="cfg-model" value="deepseek-flash">
+    <div class="grid">
+      <div>
+        <label for="cfg-effort">Default Reasoning Effort</label>
+        <select id="cfg-effort">
+          <option value="off">off</option>
+          <option value="low">low</option>
+          <option value="high">high</option>
+          <option value="max">max</option>
+        </select>
+      </div>
+      <div>
+        <label for="cfg-max-cost">Hard Cap (USD)</label>
+        <input type="number" id="cfg-max-cost" step="0.01" min="0.01" value="0.25">
+      </div>
+    </div>
+    <label><input type="checkbox" id="cfg-allow-nokey" style="width:auto;"> Allow no-key local endpoint (e.g. Ollama)</label>
+    <label><input type="checkbox" id="cfg-graphify-enabled" style="width:auto;"> Enable Graphify tools &amp; auto-update (<code>graphify</code> on PATH: <span id="graphify-on-path">checking...</span>)</label>
+    <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+      <button type="button" id="save-worker-btn" class="primary">Save Worker &amp; Graphify Settings</button>
+      <button type="button" id="rotate-creds-btn" class="secondary">Rotate Agent Credentials</button>
+    </div>
+    <p id="worker-save-msg"></p>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Tasks &amp; Audit Log Tail</h2>
+  <label for="audit-filter">Filter Audit Events</label>
+  <input type="text" id="audit-filter" placeholder="Filter by event_type, surface, or outcome...">
+  <pre id="tasks-pre"></pre>
+  <pre id="audit-pre"></pre>
+</section>
+
+<dialog id="cautious-modal">
+  <h3>Confirm Cautious Auto-Approve</h3>
+  <p>Enabling <strong>Cautious Auto-Approve</strong> will automatically approve allowlisted commands and worker file patches inside whitelisted roots under your USD spend cap.</p>
+  <p>Backend hard blocks remain enforced: file deletions, path escapes, <code>read_only</code> writes, and non-allowlisted commands still require manual approval or are blocked.</p>
+  <div style="display:flex; gap:10px; justify-content:flex-end;">
+    <button type="button" id="modal-cancel" class="secondary">Cancel</button>
+    <button type="button" id="modal-confirm" class="primary">Enable Cautious Auto-Approve</button>
+  </div>
+</dialog>
+
+<script>
+(function() {
+  var currentApprovalMode = 'strict';
+  var latestBrief = '';
+  var latestEscalation = '';
+
+  function el(id) { return document.getElementById(id); }
+
+  function api(path, method, body) {
+    var opts = { method: method || 'GET', headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function(r) {
+      return r.json().then(function(data) {
+        if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+        return data;
+      });
+    });
+  }
+
+  function renderDiffHtml(diffText) {
+    var container = document.createElement('pre');
+    (diffText || '').split('\n').forEach(function(line) {
+      var span = document.createElement('span');
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+        span.className = 'diff-hdr';
+      } else if (line.startsWith('+')) {
+        span.className = 'diff-add';
+      } else if (line.startsWith('-')) {
+        span.className = 'diff-del';
+      }
+      span.textContent = line;
+      container.appendChild(span);
+    });
+    return container;
+  }
+
+  function loadSettings() {
+    return api('/api/admin/status', 'GET').then(function(s) {
+      el('adm-mode').textContent = s.execution_mode;
+      el('adm-ro').textContent = String(s.read_only);
+      el('adm-policy').textContent = s.approval_mode;
+      currentApprovalMode = s.approval_mode;
+      el('cfg-read-only').checked = Boolean(s.read_only);
+      el('cfg-approval-mode').value = s.approval_mode;
+      el('key-masked').textContent = s.worker_api_key_masked || '(none — Manual Handoff Mode)';
+      el('graphify-on-path').textContent = s.graphify_on_path ? 'yes' : 'no';
+
+      if (s.dns_warning) {
+        el('dns-warning-banner').textContent = s.dns_warning;
+        el('dns-warning-banner').classList.remove('hidden');
+      } else {
+        el('dns-warning-banner').classList.add('hidden');
+      }
+
+      if (s.roots) {
+        el('cfg-roots').value = Object.keys(s.roots).map(function(k) {
+          return k + '=' + s.roots[k];
+        }).join('\n');
+      }
+      if (s.command_allowlist) {
+        el('cfg-allowlist').value = s.command_allowlist.join('\n');
+      }
+      if (s.worker) {
+        el('cfg-base-url').value = s.worker.base_url || '';
+        el('cfg-model').value = s.worker.model || '';
+        el('cfg-effort').value = s.worker.reasoning_effort || 'low';
+        el('cfg-max-cost').value = s.worker.max_cost_usd || 0.25;
+        el('cfg-allow-nokey').checked = Boolean(s.worker.allow_no_key_local);
+      }
+      el('cfg-graphify-enabled').checked = Boolean(s.graphify_enabled);
+    });
+  }
+
+  function refreshDynamic() {
+    api('/api/admin/tasks', 'GET').then(function(res) {
+      var tasks = res.tasks || [];
+      var totalCost = tasks.reduce(function(acc, t) { return acc + (t.cost_usd || 0); }, 0);
+      el('adm-cost').textContent = totalCost.toFixed(4);
+
+      var waiting = tasks.find(function(t) { return t.status === 'WAITING_MANUAL_HANDOFF'; });
+      if (waiting) {
+        el('handoff-empty').classList.add('hidden');
+        el('handoff-active').classList.remove('hidden');
+        el('mh-task-id').textContent = waiting.id;
+        el('mh-root').textContent = waiting.root;
+        latestBrief = waiting.worker_brief_md || '';
+        el('mh-brief').textContent = latestBrief;
+      } else {
+        el('handoff-empty').classList.remove('hidden');
+        el('handoff-active').classList.add('hidden');
+      }
+
+      var esc = tasks.find(function(t) { return t.status === 'ESCALATED_3_STRIKE'; });
+      if (esc && esc.escalation_content) {
+        el('escalation-empty').classList.add('hidden');
+        el('escalation-active').classList.remove('hidden');
+        latestEscalation = esc.escalation_content;
+        el('esc-content').textContent = latestEscalation;
+      } else {
+        el('escalation-empty').classList.remove('hidden');
+        el('escalation-active').classList.add('hidden');
+      }
+
+      el('tasks-pre').textContent = tasks.slice(0, 8).map(function(t) {
+        return t.id + ' [' + t.status + '] (' + t.mode + ') cost=$' + (t.cost_usd || 0).toFixed(4) + ' — ' + t.prompt;
+      }).join('\n') || '(no tasks yet)';
+    });
+
+    api('/api/admin/approvals', 'GET').then(function(res) {
+      var items = (res.approvals || []).filter(function(a) { return a.status === 'pending'; });
+      var box = el('approvals-list');
+      box.innerHTML = '';
+      if (items.length === 0) {
+        box.textContent = 'No pending approvals.';
+        return;
+      }
+      items.forEach(function(item) {
+        var wrap = document.createElement('div');
+        wrap.style.borderTop = '1px solid #8884';
+        wrap.style.paddingTop = '10px';
+        wrap.style.marginTop = '10px';
+        var title = document.createElement('p');
+        title.innerHTML = '<strong>' + item.action.kind + '</strong> — ' + item.reason;
+        wrap.appendChild(title);
+
+        if (item.action.kind === 'file_patch') {
+          wrap.appendChild(renderDiffHtml(item.action.unified_diff));
+        } else if (item.action.kind === 'run_command') {
+          var pre = document.createElement('pre');
+          pre.textContent = '[' + item.action.root + '] $ ' + item.action.command;
+          wrap.appendChild(pre);
+        } else {
+          var pre2 = document.createElement('pre');
+          pre2.textContent = JSON.stringify(item.action, null, 2);
+          wrap.appendChild(pre2);
+        }
+
+        var noteInput = document.createElement('input');
+        noteInput.type = 'text';
+        noteInput.placeholder = 'Optional decision note...';
+        wrap.appendChild(noteInput);
+
+        var approveBtn = document.createElement('button');
+        approveBtn.className = 'primary';
+        approveBtn.textContent = 'Approve';
+        approveBtn.style.marginRight = '8px';
+        approveBtn.style.marginTop = '8px';
+        approveBtn.onclick = function() {
+          api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: true, note: noteInput.value || null }).then(refreshDynamic);
+        };
+
+        var rejectBtn = document.createElement('button');
+        rejectBtn.className = 'danger';
+        rejectBtn.textContent = 'Reject';
+        rejectBtn.style.marginTop = '8px';
+        rejectBtn.onclick = function() {
+          api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: false, note: noteInput.value || null }).then(refreshDynamic);
+        };
+
+        wrap.appendChild(approveBtn);
+        wrap.appendChild(rejectBtn);
+        box.appendChild(wrap);
+      });
+    });
+
+    api('/api/admin/audit?limit=50', 'GET').then(function(res) {
+      var filter = (el('audit-filter').value || '').toLowerCase();
+      var lines = (res.events || []).filter(function(ev) {
+        return !filter || JSON.stringify(ev).toLowerCase().includes(filter);
+      }).map(function(ev) {
+        return ev.timestamp + ' [' + ev.surface + '] ' + ev.event_type + ' (' + ev.outcome + ') ' + JSON.stringify(ev.details);
+      });
+      el('audit-pre').textContent = lines.reverse().join('\n');
+    });
+  }
+
+  function submitPolicySettings() {
+    var roots = {};
+    el('cfg-roots').value.split('\n').forEach(function(line) {
+      var idx = line.indexOf('=');
+      if (idx > 0) {
+        var k = line.slice(0, idx).trim();
+        var v = line.slice(idx + 1).trim();
+        if (k && v) roots[k] = v;
+      }
+    });
+    var allowlist = el('cfg-allowlist').value.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
+    api('/api/admin/settings', 'POST', {
+      read_only: el('cfg-read-only').checked,
+      approval_mode: el('cfg-approval-mode').value,
+      roots: roots,
+      command_allowlist: allowlist
+    }).then(function() {
+      el('policy-save-msg').textContent = 'Saved.';
+      return loadSettings();
+    }).catch(function(e) { el('policy-save-msg').textContent = 'Error: ' + e.message; });
+  }
+
+  el('save-policy-btn').addEventListener('click', function() {
+    var nextMode = el('cfg-approval-mode').value;
+    if (nextMode === 'cautious_auto_approve' && currentApprovalMode !== 'cautious_auto_approve') {
+      el('cautious-modal').showModal();
+    } else {
+      submitPolicySettings();
+    }
+  });
+
+  el('modal-cancel').addEventListener('click', function() {
+    el('cautious-modal').close();
+    el('cfg-approval-mode').value = currentApprovalMode;
+  });
+
+  el('modal-confirm').addEventListener('click', function() {
+    el('cautious-modal').close();
+    submitPolicySettings();
+  });
+
+  el('save-key-btn').addEventListener('click', function() {
+    api('/api/admin/secrets/worker-key', 'POST', { api_key: el('worker-key-input').value }).then(function() {
+      el('worker-key-input').value = '';
+      el('worker-save-msg').textContent = 'API key updated.';
+      return loadSettings();
+    }).catch(function(e) { el('worker-save-msg').textContent = 'Error: ' + e.message; });
+  });
+
+  el('clear-key-btn').addEventListener('click', function() {
+    api('/api/admin/secrets/worker-key', 'POST', { api_key: null }).then(function() {
+      el('worker-save-msg').textContent = 'Cleared API key (Manual Handoff Mode active).';
+      return loadSettings();
+    });
+  });
+
+  el('save-worker-btn').addEventListener('click', function() {
+    api('/api/admin/settings', 'POST', {
+      graphify_enabled: el('cfg-graphify-enabled').checked,
+      worker: {
+        base_url: el('cfg-base-url').value,
+        model: el('cfg-model').value,
+        reasoning_effort: el('cfg-effort').value,
+        max_cost_usd: parseFloat(el('cfg-max-cost').value || '0.25'),
+        allow_no_key_local: el('cfg-allow-nokey').checked
+      }
+    }).then(function() {
+      el('worker-save-msg').textContent = 'Worker & Graphify settings saved.';
+      return loadSettings();
+    }).catch(function(e) { el('worker-save-msg').textContent = 'Error: ' + e.message; });
+  });
+
+  el('rotate-creds-btn').addEventListener('click', function() {
+    api('/api/admin/rotate-credentials', 'POST').then(function(res) {
+      el('worker-save-msg').textContent = 'Rotated! New credentials written to: ' + res.credentials_file;
+    });
+  });
+
+  el('mh-copy-btn').addEventListener('click', function() {
+    navigator.clipboard.writeText(latestBrief).then(function() {
+      el('mh-copy-msg').textContent = 'Copied!';
+    });
+  });
+
+  el('esc-copy-btn').addEventListener('click', function() {
+    navigator.clipboard.writeText(latestEscalation);
+  });
+
+  el('mh-complete-btn').addEventListener('click', function() {
+    var id = el('mh-task-id').textContent;
+    api('/api/admin/tasks/' + id + '/complete-manual', 'POST', {
+      notes: el('mh-notes').value || null
+    }).then(function() {
+      el('mh-notes').value = '';
+      refreshDynamic();
+    });
+  });
+
+  el('kill-btn').addEventListener('click', function() {
+    api('/api/admin/kill', 'POST').then(refreshDynamic);
+  });
+
+  loadSettings();
+  refreshDynamic();
+  setInterval(refreshDynamic, 2500);
+})();
+</script>
+</body>
+</html>

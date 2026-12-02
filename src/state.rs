@@ -1,11 +1,17 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use crate::approval::{
+    evaluate_policy, ApprovalAction, ApprovalQueue, ApprovalStatus, PolicyVerdict,
+};
 use crate::audit::AuditLogger;
 use crate::auth::SessionStore;
 use crate::config::AppConfig;
+use crate::error::HarnessError;
 use crate::fs_jail::FsJail;
+use crate::runner::ActiveJobController;
 use crate::secrets::SecretsStore;
+use crate::tasks::TaskStore;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -16,6 +22,10 @@ pub struct AppState {
     pub secrets: Arc<RwLock<SecretsStore>>,
     pub sessions: Arc<SessionStore>,
     pub audit: Arc<AuditLogger>,
+    pub approvals: Arc<ApprovalQueue>,
+    pub tasks: Arc<TaskStore>,
+    pub active_job: Arc<ActiveJobController>,
+    pub dns_warning: Arc<RwLock<Option<String>>>,
 }
 
 impl AppState {
@@ -35,6 +45,10 @@ impl AppState {
             secrets: Arc::new(RwLock::new(secrets)),
             sessions: Arc::new(SessionStore::new()),
             audit: Arc::new(audit),
+            approvals: Arc::new(ApprovalQueue::new()),
+            tasks: Arc::new(TaskStore::new()),
+            active_job: Arc::new(ActiveJobController::new()),
+            dns_warning: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -62,6 +76,56 @@ impl AppState {
             "API_WORKER"
         } else {
             "MANUAL_HANDOFF"
+        }
+    }
+
+    /// Gate an action through the tiered approval policy. If human approval is required,
+    /// enqueues the item in `ApprovalQueue` and awaits the human decision.
+    pub async fn gate_action(
+        &self,
+        action: ApprovalAction,
+        projected_cost_usd: Option<f64>,
+    ) -> Result<(), HarnessError> {
+        let cfg = self.config_snapshot();
+        match evaluate_policy(&cfg, &action, projected_cost_usd) {
+            PolicyVerdict::AutoApprove => Ok(()),
+            PolicyVerdict::HardBlock(reason) => {
+                self.audit.log(
+                    "policy_hard_block",
+                    "policy",
+                    "system",
+                    "blocked",
+                    serde_json::json!({ "reason": reason, "action": action }),
+                );
+                Err(HarnessError::Forbidden(reason))
+            }
+            PolicyVerdict::RequireHumanApproval(reason) => {
+                let (item, notify) = self.approvals.enqueue(action.clone(), reason.clone());
+                self.audit.log(
+                    "approval_requested",
+                    "policy",
+                    "system",
+                    "pending",
+                    serde_json::json!({ "approval_id": item.id, "reason": reason }),
+                );
+                loop {
+                    if let Some(current) = self.approvals.get(&item.id) {
+                        match current.status {
+                            ApprovalStatus::Approved => return Ok(()),
+                            ApprovalStatus::Rejected => {
+                                let note = current
+                                    .decision_note
+                                    .unwrap_or_else(|| "rejected by human operator".to_string());
+                                return Err(HarnessError::Forbidden(format!(
+                                    "action rejected: {note}"
+                                )));
+                            }
+                            ApprovalStatus::Pending => {}
+                        }
+                    }
+                    notify.notified().await;
+                }
+            }
         }
     }
 }

@@ -1,4 +1,7 @@
-use axum::extract::{Query, State};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use axum::extract::{Path, Query, State};
 use axum::middleware;
 use axum::response::Html;
 use axum::routing::{get, post};
@@ -6,14 +9,32 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::config::{ApprovalMode, ReasoningEffort};
 use crate::error::HarnessError;
+use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_admin_host;
 use crate::state::AppState;
+use crate::tasks::TaskStatus;
+
+const ADMIN_HTML: &str = include_str!("../ui/admin.html");
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(get_admin_home))
         .route("/api/admin/status", get(api_admin_status))
+        .route("/api/admin/settings", post(api_admin_update_settings))
+        .route(
+            "/api/admin/secrets/worker-key",
+            post(api_admin_update_worker_key),
+        )
+        .route("/api/admin/approvals", get(api_admin_approvals))
+        .route("/api/admin/approvals/{id}/decide", post(api_admin_decide))
+        .route("/api/admin/tasks", get(api_admin_tasks))
+        .route(
+            "/api/admin/tasks/{id}/complete-manual",
+            post(api_admin_complete_manual),
+        )
+        .route("/api/admin/kill", post(api_admin_kill))
         .route("/api/admin/audit", get(api_admin_audit))
         .route(
             "/api/admin/rotate-credentials",
@@ -26,21 +47,8 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn get_admin_home(State(state): State<AppState>) -> Html<String> {
-    let cfg = state.config_snapshot();
-    let mode = state.execution_mode();
-    Html(format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Muse Local Harness - Admin Control Panel</title></head>
-<body>
-<h1>Muse Local Harness (Human Admin Control Panel)</h1>
-<p>Surface: <code>127.0.0.1:{}</code> (strictly isolated from Muse)</p>
-<p>Execution Mode: <strong>{mode}</strong> | Read-Only: <strong>{}</strong> | Graphify: <strong>{}</strong></p>
-</body>
-</html>"#,
-        cfg.admin_port, cfg.read_only, cfg.graphify.enabled
-    ))
+async fn get_admin_home() -> Html<&'static str> {
+    Html(ADMIN_HTML)
 }
 
 async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -50,6 +58,11 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         .read()
         .expect("secrets rwlock poisoned")
         .masked_worker_api_key();
+    let dns_warning = state
+        .dns_warning
+        .read()
+        .expect("dns warning lock poisoned")
+        .clone();
 
     Json(json!({
         "status": "ok",
@@ -60,9 +73,275 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "agent_url": format!("http://{}:{}", cfg.agent_host_alias, cfg.agent_port),
         "admin_url": format!("http://127.0.0.1:{}", cfg.admin_port),
         "roots": cfg.roots,
+        "command_allowlist": cfg.command_allowlist,
         "graphify_enabled": cfg.graphify.enabled,
+        "graphify_on_path": false,
+        "worker": {
+            "base_url": cfg.worker.base_url,
+            "model": cfg.worker.model,
+            "reasoning_effort": cfg.worker.reasoning_effort,
+            "max_turns": cfg.worker.max_turns,
+            "max_cost_usd": cfg.worker.max_cost_usd,
+            "allow_no_key_local": cfg.worker.allow_no_key_local,
+        },
         "worker_api_key_configured": masked_key.is_some(),
         "worker_api_key_masked": masked_key,
+        "dns_warning": dns_warning,
+    }))
+}
+
+#[derive(Deserialize)]
+struct WorkerSettingsPatch {
+    base_url: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+    max_turns: Option<u32>,
+    max_cost_usd: Option<f64>,
+    allow_no_key_local: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UpdateSettingsRequest {
+    read_only: Option<bool>,
+    approval_mode: Option<ApprovalMode>,
+    roots: Option<BTreeMap<String, PathBuf>>,
+    command_allowlist: Option<Vec<String>>,
+    graphify_enabled: Option<bool>,
+    worker: Option<WorkerSettingsPatch>,
+}
+
+async fn api_admin_update_settings(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateSettingsRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let updated_cfg = {
+        let mut cfg = state.config.write().expect("config rwlock poisoned");
+        let mut candidate = cfg.clone();
+
+        if let Some(ro) = req.read_only {
+            candidate.read_only = ro;
+        }
+        if let Some(mode) = req.approval_mode {
+            candidate.approval_mode = mode;
+        }
+        if let Some(roots) = req.roots {
+            candidate.roots = roots;
+        }
+        if let Some(allowlist) = req.command_allowlist {
+            candidate.command_allowlist = allowlist;
+        }
+        if let Some(ge) = req.graphify_enabled {
+            candidate.graphify.enabled = ge;
+        }
+        if let Some(w) = req.worker {
+            if let Some(url) = w.base_url {
+                candidate.worker.base_url = url;
+            }
+            if let Some(m) = w.model {
+                candidate.worker.model = m;
+            }
+            if let Some(eff) = w.reasoning_effort {
+                candidate.worker.reasoning_effort = eff;
+            }
+            if let Some(mt) = w.max_turns {
+                candidate.worker.max_turns = mt;
+            }
+            if let Some(mc) = w.max_cost_usd {
+                candidate.worker.max_cost_usd = mc;
+            }
+            if let Some(nokey) = w.allow_no_key_local {
+                candidate.worker.allow_no_key_local = nokey;
+            }
+        }
+
+        candidate.save(&state.config_path)?;
+        *cfg = candidate.clone();
+        candidate
+    };
+
+    state.audit.log(
+        "admin_settings_updated",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({
+            "read_only": updated_cfg.read_only,
+            "approval_mode": updated_cfg.approval_mode,
+            "graphify_enabled": updated_cfg.graphify.enabled,
+            "roots": updated_cfg.roots.keys().collect::<Vec<_>>(),
+        }),
+    );
+
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+#[derive(Deserialize)]
+struct UpdateWorkerKeyRequest {
+    api_key: Option<String>,
+}
+
+async fn api_admin_update_worker_key(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateWorkerKeyRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let masked = {
+        let mut secrets = state.secrets.write().expect("secrets rwlock poisoned");
+        secrets.worker_api_key = req
+            .api_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        secrets.save(&state.secrets_path)?;
+        state.audit.update_known_secrets(secrets.redactable_secrets());
+        secrets.masked_worker_api_key()
+    };
+
+    state.audit.log(
+        "worker_api_key_updated",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "configured": masked.is_some() }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "configured": masked.is_some(),
+        "masked": masked,
+    })))
+}
+
+async fn api_admin_approvals(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "approvals": state.approvals.list() }))
+}
+
+#[derive(Deserialize)]
+struct DecideRequest {
+    approved: bool,
+    note: Option<String>,
+}
+
+async fn api_admin_decide(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<DecideRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let item = state.approvals.decide(&id, req.approved, req.note.clone())?;
+    state.audit.log(
+        "approval_decision",
+        "admin",
+        "human-operator",
+        if req.approved { "approved" } else { "rejected" },
+        json!({ "approval_id": id, "note": req.note }),
+    );
+    Ok(Json(json!({ "approval": item })))
+}
+
+async fn api_admin_tasks(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "tasks": state.tasks.list() }))
+}
+
+#[derive(Deserialize)]
+struct CompleteManualRequest {
+    notes: Option<String>,
+}
+
+async fn api_admin_complete_manual(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<CompleteManualRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let task = state
+        .tasks
+        .get(&id)
+        .ok_or_else(|| HarnessError::NotFound(format!("task '{id}' not found")))?;
+    if task.status != TaskStatus::WaitingManualHandoff {
+        return Err(HarnessError::BadRequest(format!(
+            "task '{id}' is not waiting for manual handoff (status={:?})",
+            task.status
+        )));
+    }
+
+    let cfg = state.config_snapshot();
+    let jail = state.fs_jail();
+    let repo_dir = jail.canonical_root(&task.root)?;
+
+    let mut verify_output_str = None;
+    let mut verify_ok = true;
+    if let Some(ref cmd) = task.verify_command {
+        if !cmd.trim().is_empty() {
+            let out = run_command_in_dir(
+                &repo_dir,
+                cmd,
+                cfg.command_timeout_secs,
+                cfg.limits.max_output_tail_lines,
+                Some(&state.active_job),
+            )
+            .await?;
+            verify_ok = out.succeeded();
+            verify_output_str = Some(format!(
+                "command: {}\nexit_code: {:?}\ntimed_out: {}\n{}",
+                out.command,
+                out.exit_code,
+                out.timed_out,
+                out.combined_tail()
+            ));
+        }
+    }
+
+    let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
+
+    let updated = state.tasks.update(&id, |rec| {
+        rec.human_notes = req.notes.clone();
+        rec.git_diff = Some(diff.clone());
+        rec.verify_output = verify_output_str.clone();
+        if verify_ok {
+            rec.status = TaskStatus::Completed;
+            rec.consecutive_failures = 0;
+            rec.summary = Some(
+                req.notes
+                    .clone()
+                    .unwrap_or_else(|| "Manual handoff completed and diff captured.".to_string()),
+            );
+        } else {
+            rec.status = TaskStatus::Failed;
+            rec.consecutive_failures += 1;
+            rec.summary = Some("Manual handoff verification failed.".to_string());
+        }
+    })?;
+
+    state.audit.log(
+        "manual_handoff_completed",
+        "admin",
+        "human-operator",
+        if verify_ok { "ok" } else { "verify_failed" },
+        json!({ "task_id": id, "root": updated.root }),
+    );
+
+    Ok(Json(json!({ "task": updated })))
+}
+
+async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let killed_process = state.active_job.kill_active();
+    let killed_tasks = state.tasks.kill_active_tasks();
+    state
+        .approvals
+        .cancel_all_pending("Killed by Human Admin kill switch");
+
+    state.audit.log(
+        "kill_switch_triggered",
+        "admin",
+        "human-operator",
+        "killed",
+        json!({
+            "killed_process": killed_process,
+            "killed_tasks": killed_tasks,
+        }),
+    );
+
+    Json(json!({
+        "status": "killed",
+        "killed_process": killed_process,
+        "killed_tasks": killed_tasks,
     }))
 }
 

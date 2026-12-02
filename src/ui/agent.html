@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muse Local Harness — Agent Bridge</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 20px auto; padding: 0 16px; color: #111; }
+  section { border: 1px solid #ccc; border-radius: 6px; padding: 14px; margin-bottom: 18px; }
+  h1, h2, h3 { margin-top: 0; }
+  label { display: block; font-weight: 600; margin-top: 8px; }
+  input[type="text"], input[type="number"], select, textarea { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; font-family: inherit; }
+  textarea { font-family: monospace; }
+  button { margin-top: 10px; padding: 7px 14px; cursor: pointer; }
+  pre { background: #f6f8fa; border: 1px solid #ddd; padding: 10px; overflow-x: auto; white-space: pre-wrap; max-height: 360px; overflow-y: auto; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .col { flex: 1; min-width: 200px; }
+  .banner { background: #eef4ff; border-color: #9bb8f5; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Muse Local Harness — Agent Bridge</h1>
+  <section class="banner" id="status-banner" data-testid="status-banner">
+    <p>
+      <strong>Execution Mode:</strong> <span id="execution-mode" data-testid="execution-mode">loading...</span> |
+      <strong>Read-Only:</strong> <span id="read-only-status" data-testid="read-only-status">...</span> |
+      <strong>Graphify:</strong> <span id="graphify-status" data-testid="graphify-status">false</span>
+    </p>
+    <div class="row">
+      <div class="col">
+        <label for="active-root">Active Repository Root</label>
+        <select id="active-root" data-testid="active-root"></select>
+      </div>
+      <div>
+        <form method="post" action="/logout" style="margin-top: 24px;">
+          <button type="submit" id="logout-btn" data-testid="logout-btn">Sign Out</button>
+        </form>
+      </div>
+    </div>
+  </section>
+</header>
+
+<section id="blackboard-section" data-testid="blackboard-section">
+  <h2>1. Workspace &amp; Blackboard Status</h2>
+  <div class="row">
+    <div class="col">
+      <label for="bb-file">Blackboard File</label>
+      <select id="bb-file" data-testid="bb-file">
+        <option value="MUSE_PLAN.md">MUSE_PLAN.md (Muse-owned)</option>
+        <option value="HANDOFF.md">HANDOFF.md (Tasks &amp; Answers)</option>
+        <option value="DECISIONS.md">DECISIONS.md (Append-Only)</option>
+        <option value="WORKER_NOTES.md">WORKER_NOTES.md (Read-Only)</option>
+        <option value="SESSION_HANDOFF.md">SESSION_HANDOFF.md (Read-Only)</option>
+        <option value="ESCALATION.md">ESCALATION.md (Read-Only)</option>
+      </select>
+    </div>
+    <div>
+      <button type="button" id="bb-load-btn" data-testid="bb-load-btn" style="margin-top: 28px;">Load File</button>
+    </div>
+  </div>
+  <label for="bb-content">File Content</label>
+  <textarea id="bb-content" data-testid="bb-content" rows="8" placeholder="Select a blackboard file and click Load File..."></textarea>
+  <button type="button" id="bb-save-btn" data-testid="bb-save-btn">Save Blackboard Update (Muse Actor)</button>
+  <pre id="bb-status" data-testid="bb-status">Ready.</pre>
+
+  <div id="graph-report-box" class="hidden" data-testid="graph-report-box">
+    <h3>Graphify Report (<code>graphify-out/GRAPH_REPORT.md</code>)</h3>
+    <button type="button" id="load-graph-report-btn" data-testid="load-graph-report-btn">Load GRAPH_REPORT.md</button>
+    <pre id="graph-report-pre" data-testid="graph-report-pre"></pre>
+  </div>
+</section>
+
+<section id="delegate-section" data-testid="delegate-section">
+  <h2>2. Delegate Task</h2>
+  <form id="delegate-form" data-testid="delegate-form">
+    <label for="task-prompt">Task Prompt</label>
+    <textarea id="task-prompt" data-testid="task-prompt" rows="4" required placeholder="Describe the scoped coding task and acceptance criteria..."></textarea>
+    <div class="row">
+      <div class="col">
+        <label for="task-verify">Verification Command (optional)</label>
+        <input type="text" id="task-verify" data-testid="task-verify" placeholder="e.g. cargo test">
+      </div>
+      <div class="col">
+        <label for="task-effort">Reasoning Effort</label>
+        <select id="task-effort" data-testid="task-effort">
+          <option value="off">off</option>
+          <option value="low" selected>low</option>
+          <option value="high">high</option>
+          <option value="max">max</option>
+        </select>
+      </div>
+      <div class="col">
+        <label for="task-budget">Max Cost (USD)</label>
+        <input type="number" id="task-budget" data-testid="task-budget" step="0.01" min="0.01" value="0.25">
+      </div>
+      <div class="col">
+        <label for="task-turns">Max Turns</label>
+        <input type="number" id="task-turns" data-testid="task-turns" min="1" max="100" value="25">
+      </div>
+    </div>
+    <button type="submit" id="delegate-submit" data-testid="delegate-submit">Submit Delegated Task</button>
+    <button type="button" id="refresh-tasks-btn" data-testid="refresh-tasks-btn">Refresh Task Status</button>
+  </form>
+
+  <h3>Active / Latest Task</h3>
+  <label for="task-select">Select Task</label>
+  <select id="task-select" data-testid="task-select"></select>
+  <p><strong>Status:</strong> <span id="task-status" data-testid="task-status">IDLE</span></p>
+  <label>Summary / Notes</label>
+  <pre id="task-summary" data-testid="task-summary">(none)</pre>
+  <label>Verification Output</label>
+  <pre id="task-verify-out" data-testid="task-verify-out">(none)</pre>
+  <label>Git Diff</label>
+  <pre id="task-diff" data-testid="task-diff">(none)</pre>
+</section>
+
+<section id="direct-section" data-testid="direct-section">
+  <h2>3. Direct Mode (Zero-API-Cost Quick Tools)</h2>
+
+  <h3>List Files</h3>
+  <label for="list-rel-path">Relative Directory</label>
+  <input type="text" id="list-rel-path" data-testid="list-rel-path" value=".">
+  <button type="button" id="list-btn" data-testid="list-btn">List Files</button>
+  <pre id="list-out" data-testid="list-out"></pre>
+
+  <h3>Search Code (Regex)</h3>
+  <div class="row">
+    <div class="col">
+      <label for="search-pattern">Regex Pattern</label>
+      <input type="text" id="search-pattern" data-testid="search-pattern" placeholder="e.g. fn main">
+    </div>
+    <div class="col">
+      <label for="search-glob">File Glob (optional)</label>
+      <input type="text" id="search-glob" data-testid="search-glob" placeholder="e.g. *.rs">
+    </div>
+  </div>
+  <button type="button" id="search-btn" data-testid="search-btn">Search Code</button>
+  <pre id="search-out" data-testid="search-out"></pre>
+
+  <h3>Read File Lines</h3>
+  <div class="row">
+    <div class="col">
+      <label for="read-path">Relative File Path</label>
+      <input type="text" id="read-path" data-testid="read-path" placeholder="e.g. src/main.rs">
+    </div>
+    <div class="col">
+      <label for="read-start">Start Line</label>
+      <input type="number" id="read-start" data-testid="read-start" min="1" value="1">
+    </div>
+    <div class="col">
+      <label for="read-end">End Line</label>
+      <input type="number" id="read-end" data-testid="read-end" min="1" value="120">
+    </div>
+  </div>
+  <button type="button" id="read-btn" data-testid="read-btn">Read Lines</button>
+  <pre id="read-out" data-testid="read-out"></pre>
+
+  <h3>Run Verification / Allowlisted Command</h3>
+  <label for="run-cmd">Command</label>
+  <input type="text" id="run-cmd" data-testid="run-cmd" placeholder="e.g. cargo test">
+  <button type="button" id="run-btn" data-testid="run-btn">Run Command</button>
+  <pre id="run-out" data-testid="run-out"></pre>
+
+  <div id="graphify-query-box" class="hidden" data-testid="graphify-query-box">
+    <h3>Query Graphify</h3>
+    <div class="row">
+      <div class="col">
+        <label for="graphify-mode">Mode</label>
+        <select id="graphify-mode" data-testid="graphify-mode">
+          <option value="query">query</option>
+          <option value="path">path</option>
+          <option value="explain">explain</option>
+        </select>
+      </div>
+      <div class="col">
+        <label for="graphify-query">Query</label>
+        <input type="text" id="graphify-query" data-testid="graphify-query">
+      </div>
+      <div class="col">
+        <label for="graphify-target">Target (optional)</label>
+        <input type="text" id="graphify-target" data-testid="graphify-target">
+      </div>
+    </div>
+    <button type="button" id="graphify-btn" data-testid="graphify-btn">Run Graphify Query</button>
+    <pre id="graphify-out" data-testid="graphify-out"></pre>
+  </div>
+</section>
+
+<section id="compaction-section" data-testid="compaction-section">
+  <h2>4. Session Compaction</h2>
+  <label for="compact-summary">Session Handoff Summary</label>
+  <textarea id="compact-summary" data-testid="compact-summary" rows="4" placeholder="Summarize current state, verified milestones, and next steps for SESSION_HANDOFF.md..."></textarea>
+  <button type="button" id="compact-btn" data-testid="compact-btn">Compact Session &amp; Archive Handoff</button>
+  <pre id="compact-out" data-testid="compact-out"></pre>
+</section>
+
+<script>
+(function() {
+  var state = { roots: [], graphifyEnabled: false, tasks: [] };
+
+  function el(id) { return document.getElementById(id); }
+
+  function api(path, method, body) {
+    var opts = { method: method || 'GET', credentials: 'same-origin', headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function(r) {
+      return r.text().then(function(txt) {
+        var data = {};
+        try { data = txt ? JSON.parse(txt) : {}; } catch (e) { data = { raw: txt }; }
+        if (!r.ok) {
+          throw new Error(data.error || ('HTTP ' + r.status));
+        }
+        return data;
+      });
+    });
+  }
+
+  function currentRoot() {
+    return el('active-root').value;
+  }
+
+  function loadHealth() {
+    return api('/api/health', 'GET').then(function(h) {
+      el('execution-mode').textContent = h.execution_mode;
+      el('read-only-status').textContent = String(h.read_only);
+      el('graphify-status').textContent = String(h.graphify_enabled);
+      state.graphifyEnabled = Boolean(h.graphify_enabled);
+      var sel = el('active-root');
+      var prev = sel.value;
+      sel.innerHTML = '';
+      (h.roots || []).forEach(function(r) {
+        var opt = document.createElement('option');
+        opt.value = r;
+        opt.textContent = r;
+        sel.appendChild(opt);
+      });
+      if (prev && (h.roots || []).indexOf(prev) >= 0) {
+        sel.value = prev;
+      }
+      if (state.graphifyEnabled) {
+        el('graph-report-box').classList.remove('hidden');
+        el('graphify-query-box').classList.remove('hidden');
+      } else {
+        el('graph-report-box').classList.add('hidden');
+        el('graphify-query-box').classList.add('hidden');
+      }
+    });
+  }
+
+  function renderSelectedTask() {
+    var id = el('task-select').value;
+    var task = state.tasks.find(function(t) { return t.id === id; }) || state.tasks[0];
+    if (!task) {
+      el('task-status').textContent = 'IDLE';
+      el('task-summary').textContent = '(none)';
+      el('task-verify-out').textContent = '(none)';
+      el('task-diff').textContent = '(none)';
+      return;
+    }
+    el('task-status').textContent = task.status;
+    var summaryText = task.summary || '';
+    if (task.clarification_question) {
+      summaryText = 'CLARIFICATION NEEDED: ' + task.clarification_question + '\n\n' + summaryText;
+    }
+    if (task.escalation_path) {
+      summaryText += '\n\nESCALATION GENERATED: ' + task.escalation_path;
+    }
+    el('task-summary').textContent = summaryText || '(waiting...)';
+    el('task-verify-out').textContent = task.verify_output || '(none)';
+    el('task-diff').textContent = task.git_diff || '(none)';
+  }
+
+  function loadTasks() {
+    return api('/api/tasks', 'GET').then(function(res) {
+      state.tasks = res.tasks || [];
+      var sel = el('task-select');
+      var prev = sel.value;
+      sel.innerHTML = '';
+      state.tasks.forEach(function(t) {
+        var opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = '[' + t.status + '] ' + t.root + ': ' + t.prompt.slice(0, 60);
+        sel.appendChild(opt);
+      });
+      if (prev && state.tasks.some(function(t) { return t.id === prev; })) {
+        sel.value = prev;
+      }
+      renderSelectedTask();
+    });
+  }
+
+  el('task-select').addEventListener('change', renderSelectedTask);
+  el('refresh-tasks-btn').addEventListener('click', loadTasks);
+
+  el('delegate-form').addEventListener('submit', function(ev) {
+    ev.preventDefault();
+    var body = {
+      root: currentRoot(),
+      prompt: el('task-prompt').value,
+      verify_command: el('task-verify').value || null,
+      reasoning_effort: el('task-effort').value,
+      max_cost_usd: parseFloat(el('task-budget').value || '0.25'),
+      max_turns: parseInt(el('task-turns').value || '25', 10)
+    };
+    api('/api/tasks', 'POST', body).then(function(res) {
+      return loadTasks().then(function() {
+        if (res.task && res.task.id) {
+          el('task-select').value = res.task.id;
+          renderSelectedTask();
+        }
+      });
+    }).catch(function(err) {
+      el('task-summary').textContent = 'Error: ' + err.message;
+    });
+  });
+
+  el('list-btn').addEventListener('click', function() {
+    api('/api/direct/list', 'POST', {
+      root: currentRoot(),
+      rel_path: el('list-rel-path').value || '.'
+    }).then(function(res) {
+      el('list-out').textContent = (res.truncated ? '[TRUNCATED]\n' : '') + (res.entries || []).join('\n');
+    }).catch(function(err) { el('list-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('search-btn').addEventListener('click', function() {
+    api('/api/direct/search', 'POST', {
+      root: currentRoot(),
+      pattern: el('search-pattern').value,
+      glob: el('search-glob').value || null
+    }).then(function(res) {
+      var lines = (res.matches || []).map(function(m) {
+        return m.file + ':' + m.line + ': ' + m.text;
+      });
+      el('search-out').textContent = (res.truncated ? '[TRUNCATED]\n' : '') + (lines.join('\n') || '(no matches)');
+    }).catch(function(err) { el('search-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('read-btn').addEventListener('click', function() {
+    api('/api/direct/read-lines', 'POST', {
+      root: currentRoot(),
+      rel_path: el('read-path').value,
+      start_line: parseInt(el('read-start').value || '1', 10),
+      end_line: parseInt(el('read-end').value || '120', 10)
+    }).then(function(res) {
+      el('read-out').textContent = res.content || '(empty)';
+    }).catch(function(err) { el('read-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('run-btn').addEventListener('click', function() {
+    el('run-out').textContent = 'Running (may wait for Human Admin approval)...';
+    api('/api/direct/run', 'POST', {
+      root: currentRoot(),
+      command: el('run-cmd').value
+    }).then(function(res) {
+      el('run-out').textContent = 'exit=' + res.exit_code + ' timed_out=' + res.timed_out + '\n' + (res.output || '');
+    }).catch(function(err) { el('run-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('bb-load-btn').addEventListener('click', function() {
+    api('/api/blackboard/read', 'POST', {
+      root: currentRoot(),
+      file: el('bb-file').value
+    }).then(function(res) {
+      el('bb-content').value = res.content || '';
+      el('bb-status').textContent = 'Loaded ' + el('bb-file').value;
+    }).catch(function(err) { el('bb-status').textContent = 'Error: ' + err.message; });
+  });
+
+  el('bb-save-btn').addEventListener('click', function() {
+    api('/api/blackboard/write', 'POST', {
+      root: currentRoot(),
+      file: el('bb-file').value,
+      content: el('bb-content').value
+    }).then(function(res) {
+      el('bb-status').textContent = res.message || 'Saved.';
+    }).catch(function(err) { el('bb-status').textContent = 'Error: ' + err.message; });
+  });
+
+  el('compact-btn').addEventListener('click', function() {
+    api('/api/blackboard/compact', 'POST', {
+      root: currentRoot(),
+      summary: el('compact-summary').value
+    }).then(function(res) {
+      el('compact-out').textContent = JSON.stringify(res, null, 2);
+    }).catch(function(err) { el('compact-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('load-graph-report-btn').addEventListener('click', function() {
+    api('/api/fs/read', 'POST', {
+      root: currentRoot(),
+      rel_path: 'graphify-out/GRAPH_REPORT.md'
+    }).then(function(res) {
+      el('graph-report-pre').textContent = res.content || '';
+    }).catch(function(err) { el('graph-report-pre').textContent = 'Error: ' + err.message; });
+  });
+
+  el('graphify-btn').addEventListener('click', function() {
+    api('/api/direct/graphify', 'POST', {
+      root: currentRoot(),
+      mode: el('graphify-mode').value,
+      query: el('graphify-query').value,
+      target: el('graphify-target').value || null
+    }).then(function(res) {
+      el('graphify-out').textContent = res.output || '';
+    }).catch(function(err) { el('graphify-out').textContent = 'Error: ' + err.message; });
+  });
+
+  loadHealth().then(loadTasks);
+  setInterval(loadTasks, 3000);
+})();
+</script>
+</body>
+</html>
