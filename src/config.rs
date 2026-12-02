@@ -1,0 +1,316 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::HarnessError;
+
+pub const DEFAULT_AGENT_HOST_ALIAS: &str = "musebridge.local";
+pub const DEFAULT_AGENT_PORT: u16 = 18790;
+pub const DEFAULT_ADMIN_PORT: u16 = 18791;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    Strict,
+    CautiousAutoApprove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    High,
+    Max,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LimitsConfig {
+    pub max_read_bytes: u64,
+    pub max_write_bytes: u64,
+    pub max_list_entries: usize,
+    pub max_output_tail_lines: usize,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_read_bytes: 2 * 1024 * 1024,   // 2 MB
+            max_write_bytes: 10 * 1024 * 1024, // 10 MB
+            max_list_entries: 5_000,
+            max_output_tail_lines: 150,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricingConfig {
+    /// USD per 1M prompt cache-hit tokens (off-peak)
+    pub off_peak_cache_hit_per_m: f64,
+    /// USD per 1M prompt cache-miss tokens (off-peak)
+    pub off_peak_cache_miss_per_m: f64,
+    /// USD per 1M completion tokens (off-peak)
+    pub off_peak_completion_per_m: f64,
+    /// USD per 1M prompt cache-hit tokens (UTC weekday peak: 01:00-04:00, 06:00-10:00)
+    pub peak_cache_hit_per_m: f64,
+    /// USD per 1M prompt cache-miss tokens (UTC weekday peak)
+    pub peak_cache_miss_per_m: f64,
+    /// USD per 1M completion tokens (UTC weekday peak)
+    pub peak_completion_per_m: f64,
+}
+
+impl Default for PricingConfig {
+    fn default() -> Self {
+        Self {
+            off_peak_cache_hit_per_m: 0.014,
+            off_peak_cache_miss_per_m: 0.14,
+            off_peak_completion_per_m: 0.28,
+            peak_cache_hit_per_m: 0.028,
+            peak_cache_miss_per_m: 0.28,
+            peak_completion_per_m: 0.56,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerConfig {
+    pub base_url: String,
+    pub model: String,
+    pub reasoning_effort: ReasoningEffort,
+    pub max_turns: u32,
+    pub max_cost_usd: f64,
+    pub allow_no_key_local: bool,
+    pub pricing: PricingConfig,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            model: "deepseek-flash".to_string(),
+            reasoning_effort: ReasoningEffort::Low,
+            max_turns: 25,
+            max_cost_usd: 0.25,
+            allow_no_key_local: false,
+            pricing: PricingConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GraphifyConfig {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub bind_addr: String,
+    pub agent_host_alias: String,
+    pub agent_port: u16,
+    pub admin_port: u16,
+    pub read_only: bool,
+    pub approval_mode: ApprovalMode,
+    pub roots: BTreeMap<String, PathBuf>,
+    pub blackboard_dir: String,
+    pub command_allowlist: Vec<String>,
+    pub command_timeout_secs: u64,
+    pub limits: LimitsConfig,
+    pub worker: WorkerConfig,
+    pub graphify: GraphifyConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1".to_string(),
+            agent_host_alias: DEFAULT_AGENT_HOST_ALIAS.to_string(),
+            agent_port: DEFAULT_AGENT_PORT,
+            admin_port: DEFAULT_ADMIN_PORT,
+            // Safe-by-default onboarding: writes disabled until explicitly enabled.
+            read_only: true,
+            approval_mode: ApprovalMode::Strict,
+            roots: BTreeMap::new(),
+            blackboard_dir: ".muse-harness".to_string(),
+            command_allowlist: vec![
+                "cargo check".to_string(),
+                "cargo test".to_string(),
+                "cargo clippy".to_string(),
+                "git status".to_string(),
+                "git diff".to_string(),
+                "npm test".to_string(),
+                "pytest".to_string(),
+            ],
+            command_timeout_secs: 120,
+            limits: LimitsConfig::default(),
+            worker: WorkerConfig::default(),
+            // Graphify is strictly opt-in and disabled by default.
+            graphify: GraphifyConfig { enabled: false },
+        }
+    }
+}
+
+impl AppConfig {
+    /// Enforce security invariants on loaded configuration.
+    pub fn validate(&self) -> Result<(), HarnessError> {
+        let ip: IpAddr = self.bind_addr.parse().map_err(|_| {
+            HarnessError::Config(format!("invalid bind_addr '{}'", self.bind_addr))
+        })?;
+        if ip != IpAddr::from([127, 0, 0, 1]) {
+            return Err(HarnessError::Config(format!(
+                "bind_addr MUST be strictly 127.0.0.1 (got '{}')",
+                self.bind_addr
+            )));
+        }
+        if self.agent_port == self.admin_port {
+            return Err(HarnessError::Config(
+                "agent_port and admin_port must be distinct".to_string(),
+            ));
+        }
+        let alias = self.agent_host_alias.trim();
+        if alias.is_empty()
+            || alias.eq_ignore_ascii_case("127.0.0.1")
+            || alias.eq_ignore_ascii_case("localhost")
+            || alias.contains('/')
+            || alias.contains(':')
+        {
+            return Err(HarnessError::Config(format!(
+                "agent_host_alias must be a plain hostname alias (e.g. musebridge.local), got '{}'",
+                self.agent_host_alias
+            )));
+        }
+        if self.limits.max_read_bytes == 0 || self.limits.max_write_bytes == 0 {
+            return Err(HarnessError::Config(
+                "max_read_bytes and max_write_bytes must be > 0".to_string(),
+            ));
+        }
+        if self.blackboard_dir.is_empty()
+            || self.blackboard_dir.contains("..")
+            || self.blackboard_dir.contains('/')
+            || self.blackboard_dir.contains('\\')
+        {
+            return Err(HarnessError::Config(
+                "blackboard_dir must be a single relative directory name".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn expected_agent_host_header(&self) -> String {
+        format!("{}:{}", self.agent_host_alias.to_ascii_lowercase(), self.agent_port)
+    }
+
+    pub fn expected_admin_host_header(&self) -> String {
+        format!("127.0.0.1:{}", self.admin_port)
+    }
+
+    pub fn load_or_create(home_dir: &Path) -> Result<(Self, PathBuf, bool), HarnessError> {
+        fs::create_dir_all(home_dir)?;
+        let config_path = home_dir.join("config.json");
+        if config_path.exists() {
+            let raw = fs::read_to_string(&config_path)?;
+            let cfg: AppConfig = serde_json::from_str(&raw)
+                .map_err(|e| HarnessError::Config(format!("failed to parse config.json: {e}")))?;
+            cfg.validate()?;
+            Ok((cfg, config_path, false))
+        } else {
+            let cfg = AppConfig::default();
+            cfg.validate()?;
+            cfg.save(&config_path)?;
+            Ok((cfg, config_path, true))
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), HarnessError> {
+        self.validate()?;
+        let serialized = serde_json::to_string_pretty(self)
+            .map_err(|e| HarnessError::Config(format!("failed to serialize config: {e}")))?;
+        atomic_write_internal(path, serialized.as_bytes())
+    }
+}
+
+/// Resolve the user-restricted harness data directory (`%USERPROFILE%\.muse-harness` or `MUSE_HARNESS_HOME`).
+pub fn resolve_harness_home() -> Result<PathBuf, HarnessError> {
+    if let Ok(override_dir) = std::env::var("MUSE_HARNESS_HOME") {
+        if !override_dir.trim().is_empty() {
+            return Ok(PathBuf::from(override_dir));
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            return Ok(PathBuf::from(profile).join(".muse-harness"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Ok(PathBuf::from(home).join(".muse-harness"));
+        }
+    }
+    Err(HarnessError::Config(
+        "unable to resolve USERPROFILE, HOME, or MUSE_HARNESS_HOME".to_string(),
+    ))
+}
+
+/// Internal atomic write helper for config/secrets files inside the harness home directory.
+pub fn atomic_write_internal(target: &Path, content: &[u8]) -> Result<(), HarnessError> {
+    let parent = target.parent().ok_or_else(|| {
+        HarnessError::Internal(format!("target path has no parent: {}", target.display()))
+    })?;
+    fs::create_dir_all(parent)?;
+    let tmp_name = format!(".muse-tmp-{}", uuid::Uuid::new_v4());
+    let tmp_path = parent.join(tmp_name);
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(content)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(HarnessError::Internal(format!(
+            "failed to atomically replace {}: {e}",
+            target.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn rejects_non_loopback_bind_addr() {
+        let cfg = AppConfig {
+            bind_addr: "0.0.0.0".to_string(),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn default_config_is_safe_by_default() {
+        let cfg = AppConfig::default();
+        assert!(cfg.read_only);
+        assert_eq!(cfg.approval_mode, ApprovalMode::Strict);
+        assert!(!cfg.graphify.enabled);
+        assert_eq!(cfg.bind_addr, "127.0.0.1");
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn load_or_create_persists_and_reloads() {
+        let dir = TempDir::new().unwrap();
+        let (cfg, path, created) = AppConfig::load_or_create(dir.path()).unwrap();
+        assert!(created);
+        assert!(path.exists());
+        assert!(cfg.read_only);
+
+        let (reloaded, _, created_again) = AppConfig::load_or_create(dir.path()).unwrap();
+        assert!(!created_again);
+        assert_eq!(reloaded.agent_port, cfg.agent_port);
+    }
+}
