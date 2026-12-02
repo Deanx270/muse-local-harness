@@ -21,7 +21,8 @@ pub enum ApprovalMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
-    Off,
+    #[serde(rename = "none", alias = "off")]
+    None,
     Low,
     High,
     Max,
@@ -63,14 +64,29 @@ pub struct PricingConfig {
 }
 
 impl Default for PricingConfig {
+    /// Official DeepSeek-V4.1-Flash (`deepseek-flash`) pricing (USD per 1M tokens).
     fn default() -> Self {
         Self {
-            off_peak_cache_hit_per_m: 0.014,
-            off_peak_cache_miss_per_m: 0.14,
-            off_peak_completion_per_m: 0.28,
-            peak_cache_hit_per_m: 0.028,
-            peak_cache_miss_per_m: 0.28,
-            peak_completion_per_m: 0.56,
+            off_peak_cache_hit_per_m: 0.003,
+            off_peak_cache_miss_per_m: 0.15,
+            off_peak_completion_per_m: 0.60,
+            peak_cache_hit_per_m: 0.006,
+            peak_cache_miss_per_m: 0.30,
+            peak_completion_per_m: 1.20,
+        }
+    }
+}
+
+impl PricingConfig {
+    /// Official DeepSeek-V4-Pro (`deepseek-v4-pro`) pricing (USD per 1M tokens).
+    pub fn deepseek_v4_pro() -> Self {
+        Self {
+            off_peak_cache_hit_per_m: 0.022,
+            off_peak_cache_miss_per_m: 0.66,
+            off_peak_completion_per_m: 1.98,
+            peak_cache_hit_per_m: 0.044,
+            peak_cache_miss_per_m: 1.32,
+            peak_completion_per_m: 3.96,
         }
     }
 }
@@ -312,5 +328,12 @@ mod tests {
         let (reloaded, _, created_again) = AppConfig::load_or_create(dir.path()).unwrap();
         assert!(!created_again);
         assert_eq!(reloaded.agent_port, cfg.agent_port);
+    }
+
+    #[test]
+    fn reasoning_effort_maps_legacy_off_to_none() {
+        let parsed: ReasoningEffort = serde_json::from_str("\"off\"").unwrap();
+        assert_eq!(parsed, ReasoningEffort::None);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"none\"");
     }
 }

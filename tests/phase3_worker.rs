@@ -53,6 +53,7 @@ async fn mock_chat_completions(
                     "message": {
                         "role": "assistant",
                         "content": null,
+                        "reasoning_content": "Let me inspect main.rs first before patching.",
                         "tool_calls": [{
                             "id": "call_1",
                             "type": "function",
@@ -75,6 +76,7 @@ async fn mock_chat_completions(
                     "message": {
                         "role": "assistant",
                         "content": null,
+                        "reasoning_content": "Let me inspect main.rs first before patching.",
                         "tool_calls": [{
                             "id": "call_2",
                             "type": "function",
@@ -279,6 +281,14 @@ async fn worker_loop_executes_tools_captures_diff_and_sends_thinking() {
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0]["thinking"]["type"], "enabled");
     assert_eq!(recorded[0]["reasoning_effort"], "high");
+    // Ensure sampling parameters don't conflict with thinking mode defaults
+    assert!(recorded[0].get("top_p").is_none());
+    assert!(recorded[0].get("temperature").is_none());
+    // Ensure reasoning_content is preserved in assistant history on subsequent tool sub-turns
+    assert_eq!(
+        recorded[1]["messages"][2]["reasoning_content"],
+        "Let me inspect main.rs first before patching."
+    );
     // Static prefix check: system prompt & tool list remain identical across turns
     assert_eq!(recorded[0]["messages"][0], recorded[1]["messages"][0]);
     assert_eq!(recorded[0]["tools"], recorded[1]["tools"]);
@@ -293,10 +303,10 @@ async fn worker_loop_executes_tools_captures_diff_and_sends_thinking() {
 }
 
 #[tokio::test]
-async fn worker_loop_halts_on_ask_clarification_and_off_effort_omits_thinking() {
+async fn worker_loop_halts_on_ask_clarification_and_none_disables_thinking() {
     let (base_url, calls) = start_mock_server(MockScenario::AskClarification).await;
     let (_home, _repo, state, task_id) =
-        setup_worker_state(base_url, ReasoningEffort::Off, 0.25);
+        setup_worker_state(base_url, ReasoningEffort::None, 0.25);
 
     run_api_worker(state.clone(), task_id.clone()).await;
 
@@ -308,7 +318,8 @@ async fn worker_loop_halts_on_ask_clarification_and_off_effort_omits_thinking() 
     );
 
     let recorded = calls.lock().unwrap();
-    assert!(recorded[0].get("thinking").is_none());
+    assert_eq!(recorded[0]["thinking"]["type"], "disabled");
+    assert_eq!(recorded[0]["reasoning_effort"], "none");
 }
 
 #[tokio::test]

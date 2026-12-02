@@ -263,6 +263,19 @@ fn is_reserved_windows_device(component: &str) -> bool {
         .any(|d| d.eq_ignore_ascii_case(stem))
 }
 
+/// Strip the Windows verbatim `\\?\` prefix (and map `\\?\UNC\` to `\\`) for human/agent
+/// display output while keeping canonicalized paths intact inside `FsJail`.
+pub fn display_clean_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        s.into_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +375,21 @@ mod tests {
             jail.read_file_bounded("demo", "medium.txt"),
             Err(HarnessError::PayloadTooLarge(_))
         ));
+    }
+
+    #[test]
+    fn display_clean_path_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\C:\Users\demo\repo")),
+            r"C:\Users\demo\repo"
+        );
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\UNC\server\share\repo")),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            display_clean_path(Path::new(r"E:\Documents\repo")),
+            r"E:\Documents\repo"
+        );
     }
 }

@@ -43,7 +43,7 @@ button { margin-top: 16px; padding: 8px 16px; }
 <body>
 <h1>Muse Local Harness</h1>
 <p>Sign in with your Muse Secure Credentials Store entry.</p>
-<form method="post" action="/login" id="login-form" data-testid="login-form">
+<form method="POST" action="/login" id="login-form" data-testid="login-form">
   <label for="username">Username</label>
   <input id="username" name="username" type="text" autocomplete="username" required>
   <label for="password">Password</label>

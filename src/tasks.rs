@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ReasoningEffort;
 use crate::error::HarnessError;
+use crate::fs_jail::display_clean_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -152,7 +153,7 @@ pub fn compile_worker_brief(
          **Repository Root:** `{root_name}` (`{}`)\n\
          **Verification Command:** `{}`\n\n\
          ## Task Prompt\n\n{}\n",
-        repo_dir.display(),
+        display_clean_path(repo_dir),
         verify_command.unwrap_or("(none specified)"),
         prompt.trim()
     );

@@ -57,6 +57,15 @@ pub fn is_deepseek_peak(now: DateTime<Utc>) -> bool {
     (1..4).contains(&hour) || (6..10).contains(&hour)
 }
 
+/// Select the pricing table for the active model (`deepseek-v4-pro` vs configured / `deepseek-flash` default).
+pub fn pricing_for_model(model: &str, configured: &PricingConfig) -> PricingConfig {
+    if model.eq_ignore_ascii_case("deepseek-v4-pro") {
+        PricingConfig::deepseek_v4_pro()
+    } else {
+        configured.clone()
+    }
+}
+
 pub fn compute_cost_usd(
     pricing: &PricingConfig,
     usage: &TokenUsageBreakdown,
@@ -110,7 +119,15 @@ mod tests {
         };
         let off_cost = compute_cost_usd(&pricing, &usage, off_dt);
         let peak_cost = compute_cost_usd(&pricing, &usage, peak_dt);
-        assert!(peak_cost > off_cost);
-        assert!((off_cost - (0.007 + 0.07 + 0.028)).abs() < 1e-9);
+        assert!((peak_cost - off_cost * 2.0).abs() < 1e-9);
+        // deepseek-flash off-peak: 0.5*0.003 + 0.5*0.15 + 0.1*0.60 = 0.0015 + 0.075 + 0.06 = 0.1365
+        assert!((off_cost - 0.1365).abs() < 1e-9);
+
+        let pro_pricing = pricing_for_model("deepseek-v4-pro", &pricing);
+        let pro_off = compute_cost_usd(&pro_pricing, &usage, off_dt);
+        let pro_peak = compute_cost_usd(&pro_pricing, &usage, peak_dt);
+        // deepseek-v4-pro off-peak: 0.5*0.022 + 0.5*0.66 + 0.1*1.98 = 0.011 + 0.33 + 0.198 = 0.539
+        assert!((pro_off - 0.539).abs() < 1e-9);
+        assert!((pro_peak - pro_off * 2.0).abs() < 1e-9);
     }
 }

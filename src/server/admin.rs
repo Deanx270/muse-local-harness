@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::config::{ApprovalMode, ReasoningEffort};
 use crate::error::HarnessError;
 use crate::escalation::{generate_escalation_brief, should_escalate_3_strike};
+use crate::fs_jail::display_clean_path;
 use crate::graphify::maybe_update_graphify;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_admin_host;
@@ -302,7 +303,12 @@ async fn api_admin_complete_manual(
         let _ = maybe_update_graphify(&cfg, &repo_dir, Some(&state.active_job)).await;
     }
 
-    let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
+    let diff = capture_git_diff(
+        &repo_dir,
+        &cfg.blackboard_dir,
+        cfg.limits.max_output_tail_lines,
+    )
+    .await;
 
     let updated = state.tasks.update(&id, |rec| {
         rec.human_notes = req.notes.clone();
@@ -426,6 +432,6 @@ async fn api_admin_rotate_credentials(
     Ok(Json(json!({
         "status": "rotated",
         "sessions_revoked": true,
-        "credentials_file": out_file.to_string_lossy(),
+        "credentials_file": display_clean_path(&out_file),
     })))
 }

@@ -11,7 +11,7 @@ use crate::graphify::maybe_update_graphify;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::state::AppState;
 use crate::tasks::TaskStatus;
-use crate::worker::pricing::{compute_cost_usd, TokenUsageBreakdown};
+use crate::worker::pricing::{compute_cost_usd, pricing_for_model, TokenUsageBreakdown};
 use crate::worker::tools::{build_tool_schemas, execute_worker_tool, ToolOutcome, WORKER_SYSTEM_PROMPT};
 
 /// Spawn the automated OpenAI-compatible worker loop in the background for `task_id`.
@@ -103,16 +103,26 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
             "tool_choice": "auto"
         });
 
-        // Include DeepSeek thinking parameter only when reasoning_effort != Off
-        if task.reasoning_effort != ReasoningEffort::Off {
-            let effort_str = match task.reasoning_effort {
-                ReasoningEffort::Off => "off",
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::High => "high",
-                ReasoningEffort::Max => "max",
-            };
-            payload["thinking"] = json!({ "type": "enabled" });
-            payload["reasoning_effort"] = json!(effort_str);
+        // DeepSeek Thinking Mode: explicitly send `disabled` + `"none"` when disabled
+        // (omitting both defaults to thinking enabled at `high`), and never send `"off"` or
+        // unsupported sampling parameters like `top_p` / `temperature`.
+        match task.reasoning_effort {
+            ReasoningEffort::None => {
+                payload["thinking"] = json!({ "type": "disabled" });
+                payload["reasoning_effort"] = json!("none");
+            }
+            ReasoningEffort::Low => {
+                payload["thinking"] = json!({ "type": "enabled" });
+                payload["reasoning_effort"] = json!("low");
+            }
+            ReasoningEffort::High => {
+                payload["thinking"] = json!({ "type": "enabled" });
+                payload["reasoning_effort"] = json!("high");
+            }
+            ReasoningEffort::Max => {
+                payload["thinking"] = json!({ "type": "enabled" });
+                payload["reasoning_effort"] = json!("max");
+            }
         }
 
         let mut req_builder = client.post(&endpoint).json(&payload);
@@ -147,7 +157,8 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
             .get("usage")
             .map(TokenUsageBreakdown::from_api_usage)
             .unwrap_or_default();
-        let turn_cost = compute_cost_usd(&cfg.worker.pricing, &usage, Utc::now());
+        let active_pricing = pricing_for_model(&cfg.worker.model, &cfg.worker.pricing);
+        let turn_cost = compute_cost_usd(&active_pricing, &usage, Utc::now());
 
         let updated_task = state.tasks.update(&task_id, |rec| {
             rec.turns_used = turn;
@@ -201,7 +212,7 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
             .cloned()
             .unwrap_or_default();
 
-        messages.push(choice_msg.clone());
+        messages.push(build_assistant_history_message(&choice_msg));
 
         if tool_calls.is_empty() {
             final_summary = choice_msg
@@ -320,7 +331,12 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
         let _ = maybe_update_graphify(&cfg, &repo_dir, Some(&state.active_job)).await;
     }
 
-    let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
+    let diff = capture_git_diff(
+        &repo_dir,
+        &cfg.blackboard_dir,
+        cfg.limits.max_output_tail_lines,
+    )
+    .await;
 
     let updated = state.tasks.update(&task_id, |rec| {
         if rec.status == TaskStatus::Killed {
@@ -378,6 +394,26 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
             }
         }
     }
+}
+
+/// Construct the assistant history entry for multi-turn tool calls, explicitly preserving
+/// `reasoning_content` alongside `content` and `tool_calls` as required by DeepSeek Thinking Mode.
+pub fn build_assistant_history_message(choice_msg: &Value) -> Value {
+    let mut msg = json!({
+        "role": choice_msg.get("role").and_then(|v| v.as_str()).unwrap_or("assistant"),
+        "content": choice_msg.get("content").cloned().unwrap_or(Value::Null),
+    });
+    if let Some(rc) = choice_msg.get("reasoning_content") {
+        if !rc.is_null() {
+            msg["reasoning_content"] = rc.clone();
+        }
+    }
+    if let Some(tc) = choice_msg.get("tool_calls") {
+        if !tc.is_null() {
+            msg["tool_calls"] = tc.clone();
+        }
+    }
+    msg
 }
 
 pub fn is_graphify_on_path() -> bool {

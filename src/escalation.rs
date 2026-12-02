@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::config::AppConfig;
 use crate::error::HarnessError;
-use crate::fs_jail::FsJail;
+use crate::fs_jail::{display_clean_path, FsJail};
 use crate::tasks::TaskRecord;
 
 pub const THREE_STRIKE_LIMIT: u32 = 3;
@@ -81,7 +81,7 @@ pub fn generate_escalation_brief(
          ## 5. Exact Current `git diff`\n\n```diff\n{}\n```\n",
         task.id,
         task.root,
-        repo_dir.display(),
+        display_clean_path(repo_dir),
         task.verify_command.as_deref().unwrap_or("(none)"),
         task.prompt.trim(),
         muse_plan,
