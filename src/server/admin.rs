@@ -78,6 +78,7 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "approval_mode": cfg.approval_mode,
         "agent_url": format!("http://{}:{}", cfg.agent_host_alias, cfg.agent_port),
         "tailscale_bind_addr": cfg.tailscale_bind_addr,
+        "extra_agent_hosts": cfg.extra_agent_hosts,
         "admin_url": format!("http://127.0.0.1:{}", cfg.admin_port),
         "roots": cfg.roots,
         "command_allowlist": cfg.command_allowlist,
@@ -112,6 +113,7 @@ struct UpdateSettingsRequest {
     read_only: Option<bool>,
     approval_mode: Option<ApprovalMode>,
     tailscale_bind_addr: Option<String>,
+    extra_agent_hosts: Option<Vec<String>>,
     roots: Option<BTreeMap<String, PathBuf>>,
     command_allowlist: Option<Vec<String>>,
     graphify_enabled: Option<bool>,
@@ -139,6 +141,13 @@ async fn api_admin_update_settings(
             } else {
                 Some(trimmed)
             };
+        }
+        if let Some(hosts) = req.extra_agent_hosts {
+            candidate.extra_agent_hosts = hosts
+                .into_iter()
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .collect();
         }
         if let Some(roots) = req.roots {
             candidate.roots = roots;

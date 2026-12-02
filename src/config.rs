@@ -131,6 +131,10 @@ pub struct AppConfig {
     /// Never accepts 0.0.0.0 or public IPs; Admin Control Panel always stays strictly on 127.0.0.1.
     #[serde(default)]
     pub tailscale_bind_addr: Option<String>,
+    /// Optional extra allowed Host names for the Agent API (e.g. Tailscale MagicDNS FQDN `dean.tail37666f.ts.net`).
+    /// Rejects loopback/localhost/0.0.0.0 so surface isolation remains intact.
+    #[serde(default)]
+    pub extra_agent_hosts: Vec<String>,
     pub read_only: bool,
     pub approval_mode: ApprovalMode,
     pub roots: BTreeMap<String, PathBuf>,
@@ -150,6 +154,7 @@ impl Default for AppConfig {
             agent_port: DEFAULT_AGENT_PORT,
             admin_port: DEFAULT_ADMIN_PORT,
             tailscale_bind_addr: None,
+            extra_agent_hosts: Vec::new(),
             // Safe-by-default onboarding: writes disabled until explicitly enabled.
             read_only: true,
             approval_mode: ApprovalMode::Strict,
@@ -237,6 +242,28 @@ impl AppConfig {
                 }
             }
         }
+        for raw_host in &self.extra_agent_hosts {
+            let trimmed = raw_host.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.contains('/') || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
+                return Err(HarnessError::Config(format!(
+                    "extra_agent_hosts entry '{trimmed}' must not contain slashes or whitespace"
+                )));
+            }
+            let host_only = trimmed.split(':').next().unwrap_or(trimmed);
+            if host_only.is_empty()
+                || host_only.eq_ignore_ascii_case("127.0.0.1")
+                || host_only.eq_ignore_ascii_case("localhost")
+                || host_only == "0.0.0.0"
+                || host_only == "::"
+            {
+                return Err(HarnessError::Config(format!(
+                    "extra_agent_hosts cannot include loopback or wildcard host '{trimmed}'"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -250,6 +277,29 @@ impl AppConfig {
             let trimmed = ts.trim().to_ascii_lowercase();
             if !trimmed.is_empty() && !allowed.contains(&trimmed) {
                 allowed.push(trimmed);
+            }
+        }
+        let ts_port = self.parsed_tailscale_bind_addr().map(|s| s.port());
+        for raw_host in &self.extra_agent_hosts {
+            let h = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+            if h.is_empty() {
+                continue;
+            }
+            if h.contains(':') {
+                if !allowed.contains(&h) {
+                    allowed.push(h);
+                }
+            } else {
+                let with_agent_port = format!("{h}:{}", self.agent_port);
+                if !allowed.contains(&with_agent_port) {
+                    allowed.push(with_agent_port);
+                }
+                if let Some(p) = ts_port {
+                    let with_ts_port = format!("{h}:{p}");
+                    if !allowed.contains(&with_ts_port) {
+                        allowed.push(with_ts_port);
+                    }
+                }
             }
         }
         allowed
@@ -432,5 +482,25 @@ mod tests {
         fs::write(&path, format!("\u{feff}{raw}")).unwrap();
         let (reloaded, _, _) = AppConfig::load_or_create(dir.path()).unwrap();
         assert_eq!(reloaded.agent_port, DEFAULT_AGENT_PORT);
+    }
+
+    #[test]
+    fn validates_extra_agent_hosts_for_magic_dns() {
+        let ok = AppConfig {
+            extra_agent_hosts: vec!["dean.tail37666f.ts.net".to_string()],
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+        assert!(ok
+            .allowed_agent_host_headers()
+            .contains(&"dean.tail37666f.ts.net:18790".to_string()));
+
+        for bad in ["127.0.0.1", "localhost", "0.0.0.0"] {
+            let cfg = AppConfig {
+                extra_agent_hosts: vec![bad.to_string()],
+                ..Default::default()
+            };
+            assert!(cfg.validate().is_err(), "expected rejection for '{bad}'");
+        }
     }
 }

@@ -80,6 +80,8 @@
     <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
     <label for="cfg-tailscale-bind">Optional Tailscale Agent Bind (e.g. <code>100.x.x.x:18790</code>, restart daemon to apply; Admin stays strictly <code>127.0.0.1</code>)</label>
     <input type="text" id="cfg-tailscale-bind" placeholder="Leave blank for loopback/musebridge.local only">
+    <label for="cfg-extra-hosts">Optional Extra Agent Hostnames (MagicDNS FQDN, comma/newline separated, e.g. <code>dean.tail37666f.ts.net</code>)</label>
+    <input type="text" id="cfg-extra-hosts" placeholder="e.g. dean.tail37666f.ts.net">
     <label for="cfg-allowlist">Allowlisted Commands (one prefix per line)</label>
     <textarea id="cfg-allowlist" rows="4"></textarea>
     <button type="button" id="save-policy-btn" class="primary" style="margin-top:10px;">Save Policy &amp; Roots</button>
@@ -190,6 +192,7 @@
       el('cfg-read-only').checked = Boolean(s.read_only);
       el('cfg-approval-mode').value = s.approval_mode;
       el('cfg-tailscale-bind').value = s.tailscale_bind_addr || '';
+      el('cfg-extra-hosts').value = (s.extra_agent_hosts || []).join(', ');
       el('key-masked').textContent = s.worker_api_key_masked || '(none — Manual Handoff Mode)';
       el('graphify-on-path').textContent = s.graphify_on_path ? 'yes' : 'no';
 
@@ -337,10 +340,12 @@
       }
     });
     var allowlist = el('cfg-allowlist').value.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
+    var extraHosts = (el('cfg-extra-hosts').value || '').split(/[,\n]/).map(function(s) { return s.trim(); }).filter(Boolean);
     api('/api/admin/settings', 'POST', {
       read_only: el('cfg-read-only').checked,
       approval_mode: el('cfg-approval-mode').value,
       tailscale_bind_addr: el('cfg-tailscale-bind').value,
+      extra_agent_hosts: extraHosts,
       roots: roots,
       command_allowlist: allowlist
     }).then(function() {

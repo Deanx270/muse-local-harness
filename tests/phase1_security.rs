@@ -15,6 +15,7 @@ use muse_local_harness::state::AppState;
 
 fn setup_test_state_with_tailscale(
     tailscale_bind: Option<&str>,
+    extra_hosts: Vec<String>,
 ) -> (TempDir, TempDir, AppState, String, String) {
     let home = TempDir::new().unwrap();
     let repo = TempDir::new().unwrap();
@@ -24,6 +25,7 @@ fn setup_test_state_with_tailscale(
     cfg.roots
         .insert("demo".to_string(), repo.path().to_path_buf());
     cfg.tailscale_bind_addr = tailscale_bind.map(|s| s.to_string());
+    cfg.extra_agent_hosts = extra_hosts;
     cfg.save(&cfg_path).unwrap();
 
     let (secrets, secrets_path, initial_creds) = SecretsStore::load_or_create(home.path()).unwrap();
@@ -47,7 +49,7 @@ fn setup_test_state_with_tailscale(
 }
 
 fn setup_test_state() -> (TempDir, TempDir, AppState, String) {
-    let (home, repo, state, pw, _tok) = setup_test_state_with_tailscale(None);
+    let (home, repo, state, pw, _tok) = setup_test_state_with_tailscale(None, Vec::new());
     (home, repo, state, pw)
 }
 
@@ -205,13 +207,19 @@ async fn agent_login_cookie_auth_fs_read_and_non_leaking_rotation() {
 
 #[tokio::test]
 async fn agent_api_accepts_bearer_token_and_tailscale_host_header() {
-    let (_home, _repo, state, _pw, bearer) =
-        setup_test_state_with_tailscale(Some("100.64.1.2:18790"));
+    let (_home, _repo, state, _pw, bearer) = setup_test_state_with_tailscale(
+        Some("100.64.1.2:18790"),
+        vec!["dean.tail37666f.ts.net".to_string()],
+    );
     let agent_app = agent::router(state.clone());
     let admin_app = admin::router(state);
 
-    // Bearer token works on /api/health with both musebridge.local and Tailscale Host header
-    for host in ["musebridge.local:18790", "100.64.1.2:18790"] {
+    // Bearer token works on /api/health with musebridge.local, Tailscale IP, and MagicDNS Host header
+    for host in [
+        "musebridge.local:18790",
+        "100.64.1.2:18790",
+        "dean.tail37666f.ts.net:18790",
+    ] {
         let req = Request::builder()
             .uri("/api/health")
             .header(header::HOST, host)

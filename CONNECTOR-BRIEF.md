@@ -4,9 +4,9 @@ Paste this brief into a normal **Muse AI** chat to configure **Option A (Custom 
 
 ---
 
-## Option A: Custom Connector Setup (Direct API via Tailscale + Bearer Token)
-Use this when the operator has enabled `tailscale_bind_addr` so Muse's cloud VM can call `/api/*` directly without browser-vision clicks:
-- **Base URL:** `http://<tailscale-ip>:18790` (ask the operator for their Tailscale IPv4 address from `tailscale ip -4`, e.g., `http://100.x.x.x:18790`).
+## Option A: Custom Connector Setup (Direct REST API via Tailscale MagicDNS + Bearer Token)
+Use this when the operator has enabled `tailscale_bind_addr` so Muse's cloud VM can call the local harness REST `/api/*` endpoints directly without browser-vision clicks (this is a direct HTTP REST API, not an MCP server or browser UI):
+- **Base URL:** `http://<tailscale-magicdns-fqdn>:18790` (use the machine's full Tailscale MagicDNS hostname from `tailscale status`, e.g., `http://dean.tail37666f.ts.net:18790` — note that Custom Connectors require a hostname rather than a bare IP).
 - **Authentication:** `Authorization: Bearer <token>` header.
   - **CRITICAL SECRET RULE:** Ask the operator to enter the `Connector Bearer Token` through **Muse's secure credential / connector secret prompt**—NEVER ask the user to paste the token into chat history, and NEVER echo or log it.
 - **Security Boundary:** The Human Admin Control Panel (`http://127.0.0.1:18791`) is strictly bound to loopback on the operator's PC. Never attempt to access or modify Admin endpoints.
