@@ -7,15 +7,16 @@ use serde_json::json;
 
 use crate::state::AppState;
 
-/// Strict `Host` header validator for the Agent Port (`http://musebridge.local:<agent_port>`).
+/// Strict `Host` header validator for the Agent Port (`http://musebridge.local:<agent_port>`
+/// or optional configured `tailscale_bind_addr`).
 /// Rejects `127.0.0.1`, `localhost`, missing `Host`, or any mismatched host/port with 403.
 pub async fn require_agent_host(
     State(state): State<AppState>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let expected = state.config_snapshot().expected_agent_host_header();
-    validate_host(&state, "agent", &expected, req, next).await
+    let allowed = state.config_snapshot().allowed_agent_host_headers();
+    validate_host_in(&state, "agent", &allowed, req, next).await
 }
 
 /// Strict `Host` header validator for the Admin Port (`http://127.0.0.1:<admin_port>`).
@@ -25,14 +26,14 @@ pub async fn require_admin_host(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let expected = state.config_snapshot().expected_admin_host_header();
-    validate_host(&state, "admin", &expected, req, next).await
+    let allowed = vec![state.config_snapshot().expected_admin_host_header()];
+    validate_host_in(&state, "admin", &allowed, req, next).await
 }
 
-async fn validate_host(
+async fn validate_host_in(
     state: &AppState,
     surface: &str,
-    expected: &str,
+    allowed: &[String],
     req: Request<Body>,
     next: Next,
 ) -> Response {
@@ -43,7 +44,7 @@ async fn validate_host(
         .map(|s| s.trim().to_ascii_lowercase());
 
     match host {
-        Some(ref h) if h == expected => next.run(req).await,
+        Some(ref h) if allowed.iter().any(|a| a == h) => next.run(req).await,
         other => {
             state.audit.log(
                 "host_header_rejected",
@@ -51,7 +52,7 @@ async fn validate_host(
                 "anonymous",
                 "blocked",
                 json!({
-                    "expected_host": expected,
+                    "allowed_hosts": allowed,
                     "received_host": other,
                     "path": req.uri().path(),
                 }),

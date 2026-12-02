@@ -78,6 +78,8 @@
     </select>
     <label for="cfg-roots">Named Project Roots (one per line: <code>name=C:\path\to\repo</code>)</label>
     <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
+    <label for="cfg-tailscale-bind">Optional Tailscale Agent Bind (e.g. <code>100.x.x.x:18790</code>, restart daemon to apply; Admin stays strictly <code>127.0.0.1</code>)</label>
+    <input type="text" id="cfg-tailscale-bind" placeholder="Leave blank for loopback/musebridge.local only">
     <label for="cfg-allowlist">Allowlisted Commands (one prefix per line)</label>
     <textarea id="cfg-allowlist" rows="4"></textarea>
     <button type="button" id="save-policy-btn" class="primary" style="margin-top:10px;">Save Policy &amp; Roots</button>
@@ -187,6 +189,7 @@
       currentApprovalMode = s.approval_mode;
       el('cfg-read-only').checked = Boolean(s.read_only);
       el('cfg-approval-mode').value = s.approval_mode;
+      el('cfg-tailscale-bind').value = s.tailscale_bind_addr || '';
       el('key-masked').textContent = s.worker_api_key_masked || '(none — Manual Handoff Mode)';
       el('graphify-on-path').textContent = s.graphify_on_path ? 'yes' : 'no';
 
@@ -337,6 +340,7 @@
     api('/api/admin/settings', 'POST', {
       read_only: el('cfg-read-only').checked,
       approval_mode: el('cfg-approval-mode').value,
+      tailscale_bind_addr: el('cfg-tailscale-bind').value,
       roots: roots,
       command_allowlist: allowlist
     }).then(function() {

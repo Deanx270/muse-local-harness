@@ -13,7 +13,9 @@ use muse_local_harness::secrets::{SecretsStore, DEFAULT_AGENT_USERNAME};
 use muse_local_harness::server::{admin, agent};
 use muse_local_harness::state::AppState;
 
-fn setup_test_state() -> (TempDir, TempDir, AppState, String) {
+fn setup_test_state_with_tailscale(
+    tailscale_bind: Option<&str>,
+) -> (TempDir, TempDir, AppState, String, String) {
     let home = TempDir::new().unwrap();
     let repo = TempDir::new().unwrap();
     fs::write(repo.path().join("README.md"), "hello muse harness").unwrap();
@@ -21,9 +23,11 @@ fn setup_test_state() -> (TempDir, TempDir, AppState, String) {
     let (mut cfg, cfg_path, _) = AppConfig::load_or_create(home.path()).unwrap();
     cfg.roots
         .insert("demo".to_string(), repo.path().to_path_buf());
+    cfg.tailscale_bind_addr = tailscale_bind.map(|s| s.to_string());
     cfg.save(&cfg_path).unwrap();
 
-    let (secrets, secrets_path, initial_pw) = SecretsStore::load_or_create(home.path()).unwrap();
+    let (secrets, secrets_path, initial_creds) = SecretsStore::load_or_create(home.path()).unwrap();
+    let creds = initial_creds.unwrap();
     let audit = AuditLogger::new(home.path(), secrets.redactable_secrets()).unwrap();
     let state = AppState::new(
         home.path().to_path_buf(),
@@ -33,7 +37,18 @@ fn setup_test_state() -> (TempDir, TempDir, AppState, String) {
         secrets,
         audit,
     );
-    (home, repo, state, initial_pw.unwrap())
+    (
+        home,
+        repo,
+        state,
+        creds.password.unwrap(),
+        creds.connector_token.unwrap(),
+    )
+}
+
+fn setup_test_state() -> (TempDir, TempDir, AppState, String) {
+    let (home, repo, state, pw, _tok) = setup_test_state_with_tailscale(None);
+    (home, repo, state, pw)
 }
 
 #[tokio::test]
@@ -186,4 +201,97 @@ async fn agent_login_cookie_auth_fs_read_and_non_leaking_rotation() {
         .unwrap();
     let after_resp = agent_app.oneshot(after_rot).await.unwrap();
     assert_eq!(after_resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn agent_api_accepts_bearer_token_and_tailscale_host_header() {
+    let (_home, _repo, state, _pw, bearer) =
+        setup_test_state_with_tailscale(Some("100.64.1.2:18790"));
+    let agent_app = agent::router(state.clone());
+    let admin_app = admin::router(state);
+
+    // Bearer token works on /api/health with both musebridge.local and Tailscale Host header
+    for host in ["musebridge.local:18790", "100.64.1.2:18790"] {
+        let req = Request::builder()
+            .uri("/api/health")
+            .header(header::HOST, host)
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = agent_app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "Host={host} should succeed");
+    }
+
+    // Bearer token works on /api/fs/read over Tailscale Host header
+    let read_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/fs/read")
+        .header(header::HOST, "100.64.1.2:18790")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"root":"demo","rel_path":"README.md"}"#))
+        .unwrap();
+    let read_resp = agent_app.clone().oneshot(read_req).await.unwrap();
+    assert_eq!(read_resp.status(), StatusCode::OK);
+
+    // Wrong Bearer token is rejected with 401
+    let bad_auth = Request::builder()
+        .uri("/api/health")
+        .header(header::HOST, "100.64.1.2:18790")
+        .header(header::AUTHORIZATION, "Bearer mlh_wrong_token")
+        .body(Body::empty())
+        .unwrap();
+    let bad_auth_resp = agent_app.clone().oneshot(bad_auth).await.unwrap();
+    assert_eq!(bad_auth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Host: 127.0.0.1:18790 is still rejected with 403 even with valid Bearer token
+    let bad_host = Request::builder()
+        .uri("/api/health")
+        .header(header::HOST, "127.0.0.1:18790")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let bad_host_resp = agent_app.clone().oneshot(bad_host).await.unwrap();
+    assert_eq!(bad_host_resp.status(), StatusCode::FORBIDDEN);
+
+    // Non-API HTML route `/` still redirects to /login rather than accepting Bearer token
+    let html_req = Request::builder()
+        .uri("/")
+        .header(header::HOST, "100.64.1.2:18790")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let html_resp = agent_app.clone().oneshot(html_req).await.unwrap();
+    assert_eq!(html_resp.status(), StatusCode::SEE_OTHER);
+
+    // Admin routes still reject Tailscale Host header
+    let admin_probe = Request::builder()
+        .uri("/api/admin/status")
+        .header(header::HOST, "100.64.1.2:18791")
+        .body(Body::empty())
+        .unwrap();
+    let admin_probe_resp = admin_app.clone().oneshot(admin_probe).await.unwrap();
+    assert_eq!(admin_probe_resp.status(), StatusCode::FORBIDDEN);
+
+    // Credential rotation invalidates old Bearer token and does not leak new token in response
+    let rot_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/rotate-credentials")
+        .header(header::HOST, "127.0.0.1:18791")
+        .body(Body::empty())
+        .unwrap();
+    let rot_resp = admin_app.oneshot(rot_req).await.unwrap();
+    assert_eq!(rot_resp.status(), StatusCode::OK);
+    let rot_bytes = rot_resp.into_body().collect().await.unwrap().to_bytes();
+    let rot_json: Value = serde_json::from_slice(&rot_bytes).unwrap();
+    assert!(rot_json.get("connector_token").is_none());
+
+    let after_rot = Request::builder()
+        .uri("/api/health")
+        .header(header::HOST, "100.64.1.2:18790")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let after_rot_resp = agent_app.oneshot(after_rot).await.unwrap();
+    assert_eq!(after_rot_resp.status(), StatusCode::UNAUTHORIZED);
 }

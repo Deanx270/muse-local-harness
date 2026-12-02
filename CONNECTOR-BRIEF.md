@@ -1,20 +1,40 @@
 # Muse Local Harness — Connector Brief for Muse AI
 
-Use this brief when starting a coding session with **Muse AI** (via the "Muse from Meta" Chromium extension) so Muse knows how to navigate and operate the local Rust harness cleanly.
+Paste this brief into a normal **Muse AI** chat to configure **Option A (Custom Connector — Direct `/api/*` via Tailscale + Bearer Token)** or **Option B (Browser Bridge Fallback via `http://musebridge.local:18790`)**.
 
 ---
 
-## 1. Bridge Access & Authentication
+## Option A: Custom Connector Setup (Direct API via Tailscale + Bearer Token)
+Use this when the operator has enabled `tailscale_bind_addr` so Muse's cloud VM can call `/api/*` directly without browser-vision clicks:
+- **Base URL:** `http://<tailscale-ip>:18790` (ask the operator for their Tailscale IPv4 address from `tailscale ip -4`, e.g., `http://100.x.x.x:18790`).
+- **Authentication:** `Authorization: Bearer <token>` header.
+  - **CRITICAL SECRET RULE:** Ask the operator to enter the `Connector Bearer Token` through **Muse's secure credential / connector secret prompt**—NEVER ask the user to paste the token into chat history, and NEVER echo or log it.
+- **Security Boundary:** The Human Admin Control Panel (`http://127.0.0.1:18791`) is strictly bound to loopback on the operator's PC. Never attempt to access or modify Admin endpoints.
+
+### `/api/*` JSON Endpoints
+- `GET /api/health` → `{ execution_mode, read_only, graphify_enabled, roots }`
+- `GET /api/roots` → `{ roots: [...] }`
+- `POST /api/fs/read` → `{ root, rel_path }`
+- `POST /api/direct/list` → `{ root, rel_path }`
+- `POST /api/direct/search` → `{ root, pattern, glob? }`
+- `POST /api/direct/read-lines` → `{ root, rel_path, start_line, end_line }`
+- `POST /api/direct/run` → `{ root, command }`
+- `POST /api/direct/graphify` → `{ root, mode, query, target? }` (only when `graphify_enabled == true`)
+- `POST /api/tasks` → `{ root, prompt, verify_command?, reasoning_effort? ("none"|"low"|"high"|"max"), max_cost_usd?, max_turns? }`
+- `GET /api/tasks` / `GET /api/tasks/{id}` → poll task `status`, `summary`, `verify_output`, and `git_diff`
+- `POST /api/blackboard/read` → `{ root, file }`
+- `POST /api/blackboard/write` → `{ root, file, content }`
+- `POST /api/blackboard/compact` → `{ root, summary }`
+
+---
+
+## Option B: Zero-Setup Browser Bridge Fallback (`http://musebridge.local:18790`)
+Use this when connecting via Muse's local Chromium browser extension tab group without Tailscale:
 - **Bridge URL:** `http://musebridge.local:18790` (mapped to `127.0.0.1` via Windows `hosts`; never navigate directly to `127.0.0.1` or `localhost`).
 - **Login (`/login`):** Standard plain-HTTP `<form method="POST" action="/login">` with `autocomplete="username"` and `autocomplete="current-password"`. Let **Muse's Secure Credentials Store** autofill and submit **Sign In** — never paste credentials into chat history.
 - **UI Structure:** The Agent Bridge UI (`http://musebridge.local:18790/`) is plain semantic HTML (`<input>`, `<select>`, `<textarea>`, `<button>`, `<pre>`) built for accessibility trees, with a concise top-of-page **Status Banner** showing `Execution Mode`, `Read-Only`, `Graphify`, **Active Repository Root** selector, and **Sign Out**.
-- **Surface Isolation:** The Human Admin Control Panel (`http://127.0.0.1:18791`) is strictly for the human operator. Do not attempt to navigate to or modify Admin settings.
 
-## 2. Operating Modes (Shown in Top Banner)
-- **`MANUAL_HANDOFF` (Default, $0 API cost):** When you submit a task, Rust compiles `.muse-harness/WORKER_BRIEF.md` for the human operator. Wait while status is `WAITING_APPROVAL` / `WAITING_MANUAL_HANDOFF` until it becomes `COMPLETED` (or `FAILED` / `ESCALATED_3_STRIKE`), then inspect **Summary / Notes**, **Verification Output**, and **Git Diff** (`.muse-harness/` metadata is excluded from returned diffs).
-- **`API_WORKER` (Optional):** Active only when the operator has configured an OpenAI-compatible / DeepSeek API key or local endpoint. Rust runs the tool-calling loop under turn and USD caps and returns the summary, verification output, and `git diff`.
-
-## 3. Exact UI Sections & Controls
+### Exact Browser UI Sections & Controls
 1. **`1. Workspace & Blackboard Status`:**
    - Select **Blackboard File** (`MUSE_PLAN.md`, `HANDOFF.md`, `DECISIONS.md`, `WORKER_NOTES.md`, `SESSION_HANDOFF.md`, `ESCALATION.md`), click **Load File**, edit Muse-owned content, and click **Save Blackboard Update (Muse Actor)**.
    - When `Graphify` is enabled, **Load GRAPH_REPORT.md** also appears here.
@@ -30,7 +50,11 @@ Use this brief when starting a coding session with **Muse AI** (via the "Muse fr
 4. **`4. Session Compaction`:**
    - Enter a **Session Handoff Summary** and click **Compact Session & Archive Handoff** to write `SESSION_HANDOFF.md` and archive `HANDOFF.md` + `WORKER_NOTES.md` to `.muse-harness/archive/<timestamp>/` (never archiving `DECISIONS.md`).
 
-## 4. Blackboard Ownership & 3-Strike Escalation
+---
+
+## Operating Modes & Blackboard Rules
+- **`MANUAL_HANDOFF` (Default, $0 API cost):** Rust compiles `.muse-harness/WORKER_BRIEF.md` for the human operator. Wait while status is `WAITING_APPROVAL` / `WAITING_MANUAL_HANDOFF` until it becomes `COMPLETED` (or `FAILED` / `ESCALATED_3_STRIKE`), then inspect `summary`, `verify_output`, and `git_diff` (`.muse-harness/` metadata is excluded from returned diffs).
+- **`API_WORKER` (Optional):** Active only when the operator has configured an OpenAI-compatible / DeepSeek API key or local endpoint.
 - **Muse-owned (you may update):** `MUSE_PLAN.md`, `HANDOFF.md` (Tasks & Answers section), `DECISIONS.md` (append-only — never truncated or archived).
 - **Worker-owned (read-only for Muse):** `WORKER_NOTES.md`, `HANDOFF.md` (Worker Status & Questions section).
 - **3-Strike Circuit Breaker:** If the same verification command fails 3 times in a row or the same file is patched 3 times without passing verification, the task freezes (`ESCALATED_3_STRIKE`) and generates `.muse-harness/ESCALATION.md` for Tier 3 escalation (Gemini / ChatGPT).

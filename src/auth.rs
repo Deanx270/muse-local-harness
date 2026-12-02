@@ -87,6 +87,21 @@ pub fn extract_session_cookie(cookie_header: &str) -> Option<String> {
     None
 }
 
+/// Extract the token from an `Authorization: Bearer <token>` header (case-insensitive scheme).
+pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
+    let trimmed = auth_header.trim();
+    let (scheme, rest) = trimmed.split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
 /// Build the `Set-Cookie` header value for the plain-HTTP Agent Port (`http://musebridge.local:18790`).
 /// CRITICAL: Explicitly sets `HttpOnly; SameSite=Lax; Path=/` and OMITS `Secure`, because Chromium
 /// drops `Secure` cookies over plain HTTP on non-loopback hostnames like `musebridge.local`.
@@ -122,5 +137,19 @@ mod tests {
         assert!(store.validate(&token).is_some());
         store.revoke_all();
         assert!(store.validate(&token).is_none());
+    }
+
+    #[test]
+    fn extracts_bearer_token_case_insensitively() {
+        assert_eq!(
+            extract_bearer_token("Bearer mlh_abc123"),
+            Some("mlh_abc123")
+        );
+        assert_eq!(
+            extract_bearer_token("  bearer   mlh_xyz789  "),
+            Some("mlh_xyz789")
+        );
+        assert_eq!(extract_bearer_token("Basic dXNlcjpwYXNz"), None);
+        assert_eq!(extract_bearer_token("Bearer   "), None);
     }
 }

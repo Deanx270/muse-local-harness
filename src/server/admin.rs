@@ -77,6 +77,7 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "read_only": cfg.read_only,
         "approval_mode": cfg.approval_mode,
         "agent_url": format!("http://{}:{}", cfg.agent_host_alias, cfg.agent_port),
+        "tailscale_bind_addr": cfg.tailscale_bind_addr,
         "admin_url": format!("http://127.0.0.1:{}", cfg.admin_port),
         "roots": cfg.roots,
         "command_allowlist": cfg.command_allowlist,
@@ -110,6 +111,7 @@ struct WorkerSettingsPatch {
 struct UpdateSettingsRequest {
     read_only: Option<bool>,
     approval_mode: Option<ApprovalMode>,
+    tailscale_bind_addr: Option<String>,
     roots: Option<BTreeMap<String, PathBuf>>,
     command_allowlist: Option<Vec<String>>,
     graphify_enabled: Option<bool>,
@@ -129,6 +131,14 @@ async fn api_admin_update_settings(
         }
         if let Some(mode) = req.approval_mode {
             candidate.approval_mode = mode;
+        }
+        if let Some(ts) = req.tailscale_bind_addr {
+            let trimmed = ts.trim().to_string();
+            candidate.tailscale_bind_addr = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
         }
         if let Some(roots) = req.roots {
             candidate.roots = roots;

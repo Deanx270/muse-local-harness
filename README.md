@@ -71,8 +71,8 @@ cargo run
 
 On first run, the daemon creates `%USERPROFILE%\.muse-harness\`:
 - `config.json` (`read_only: true`, `approval_mode: "strict"`, `graphify.enabled: false`)
-- `secrets.json` (Argon2id-hashed agent password + signing key)
-- `initial-credentials.txt` (one-time generated username `muse-agent` and password to save in **Muse's Secure Credentials Store**)
+- `secrets.json` (Argon2id-hashed agent password, SHA-256-hashed `connector_bearer_token`, and signing key)
+- `initial-credentials.txt` (one-time generated username `muse-agent`, password for **Muse's Secure Credentials Store**, and `Connector Bearer Token` for **Custom Connector**)
 - `audit.log` (JSONL audit trail)
 
 Open the **Human Admin Control Panel** in your regular browser:
@@ -80,9 +80,21 @@ Open the **Human Admin Control Panel** in your regular browser:
 
 Add at least one named project root (e.g., `myproj=E:\Documents\Personal Programs\my-repo`) and, when ready to allow edits, uncheck **Safe Read-Only Mode** and click **Save Policy & Roots**.
 
-In Muse's browser tab group, navigate to:
-- `http://musebridge.local:18790`
-Sign in using the credentials stored in Muse's Secure Credentials Store, and give Muse [CONNECTOR-BRIEF.md](./CONNECTOR-BRIEF.md) as session context.
+### Connecting Muse (Choose Either Mode)
+- **Zero-Setup Browser Fallback:** In Muse's browser tab group, navigate to `http://musebridge.local:18790`, sign in via **Muse's Secure Credentials Store**, and give Muse [CONNECTOR-BRIEF.md](./CONNECTOR-BRIEF.md).
+- **Custom Connector + Tailscale (Direct API from Muse Cloud VM):**
+  1. Find your Windows Tailscale IPv4 address:
+     ```powershell
+     tailscale ip -4
+     ```
+     (e.g., `100.64.x.y`).
+  2. In the Admin Panel (`http://127.0.0.1:18791`), enter `<tailscale-ip>:18790` into **Optional Tailscale Agent Bind**, click **Save Policy & Roots**, and restart the daemon.
+     - The harness binds the Agent `/api/*` listener to both `127.0.0.1:18790` and `<tailscale-ip>:18790` (never `0.0.0.0`), while the Admin Control Panel stays strictly bound to `127.0.0.1:18791`.
+  3. If Windows Firewall blocks incoming Tailscale traffic on port `18790`, allow **only** the Tailscale CGNAT subnet (`100.64.0.0/10`) in an Administrator PowerShell:
+     ```powershell
+     New-NetFirewallRule -DisplayName "Muse Local Harness (Tailscale)" -Direction Inbound -Protocol TCP -LocalPort 18790 -RemoteAddress 100.64.0.0/10 -Action Allow
+     ```
+  4. Paste [CONNECTOR-BRIEF.md](./CONNECTOR-BRIEF.md) into a normal Muse chat to configure a Custom Connector pointing to `http://<tailscale-ip>:18790`, and enter the `Connector Bearer Token` from `initial-credentials.txt` (or `connector-credentials.txt` / `rotated-credentials.txt`) into Muse's secure credential prompt.
 
 ---
 

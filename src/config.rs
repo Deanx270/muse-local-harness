@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -127,6 +127,10 @@ pub struct AppConfig {
     pub agent_host_alias: String,
     pub agent_port: u16,
     pub admin_port: u16,
+    /// Optional Tailscale/private bind address for direct VM Custom Connector access (e.g. "100.x.x.x:18790").
+    /// Never accepts 0.0.0.0 or public IPs; Admin Control Panel always stays strictly on 127.0.0.1.
+    #[serde(default)]
+    pub tailscale_bind_addr: Option<String>,
     pub read_only: bool,
     pub approval_mode: ApprovalMode,
     pub roots: BTreeMap<String, PathBuf>,
@@ -145,6 +149,7 @@ impl Default for AppConfig {
             agent_host_alias: DEFAULT_AGENT_HOST_ALIAS.to_string(),
             agent_port: DEFAULT_AGENT_PORT,
             admin_port: DEFAULT_ADMIN_PORT,
+            tailscale_bind_addr: None,
             // Safe-by-default onboarding: writes disabled until explicitly enabled.
             read_only: true,
             approval_mode: ApprovalMode::Strict,
@@ -211,11 +216,51 @@ impl AppConfig {
                 "blackboard_dir must be a single relative directory name".to_string(),
             ));
         }
+        if let Some(ref raw_ts) = self.tailscale_bind_addr {
+            let trimmed = raw_ts.trim();
+            if !trimmed.is_empty() {
+                let sock: SocketAddr = trimmed.parse().map_err(|_| {
+                    HarnessError::Config(format!(
+                        "invalid tailscale_bind_addr '{trimmed}' (expected IP:PORT like 100.x.x.x:18790)"
+                    ))
+                })?;
+                if sock.port() == 0 {
+                    return Err(HarnessError::Config(
+                        "tailscale_bind_addr port must be > 0".to_string(),
+                    ));
+                }
+                if !is_allowed_private_bind_ip(sock.ip()) {
+                    return Err(HarnessError::Config(format!(
+                        "tailscale_bind_addr IP '{}' must be a Tailscale CGNAT (100.64.0.0/10), private RFC1918/ULA, or loopback address — never 0.0.0.0 or public",
+                        sock.ip()
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
     pub fn expected_agent_host_header(&self) -> String {
         format!("{}:{}", self.agent_host_alias.to_ascii_lowercase(), self.agent_port)
+    }
+
+    pub fn allowed_agent_host_headers(&self) -> Vec<String> {
+        let mut allowed = vec![self.expected_agent_host_header()];
+        if let Some(ref ts) = self.tailscale_bind_addr {
+            let trimmed = ts.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && !allowed.contains(&trimmed) {
+                allowed.push(trimmed);
+            }
+        }
+        allowed
+    }
+
+    pub fn parsed_tailscale_bind_addr(&self) -> Option<SocketAddr> {
+        self.tailscale_bind_addr
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| s.parse::<SocketAddr>().ok())
     }
 
     pub fn expected_admin_host_header(&self) -> String {
@@ -227,7 +272,8 @@ impl AppConfig {
         let config_path = home_dir.join("config.json");
         if config_path.exists() {
             let raw = fs::read_to_string(&config_path)?;
-            let cfg: AppConfig = serde_json::from_str(&raw)
+            let clean = raw.trim_start_matches('\u{feff}');
+            let cfg: AppConfig = serde_json::from_str(clean)
                 .map_err(|e| HarnessError::Config(format!("failed to parse config.json: {e}")))?;
             cfg.validate()?;
             Ok((cfg, config_path, false))
@@ -244,6 +290,24 @@ impl AppConfig {
         let serialized = serde_json::to_string_pretty(self)
             .map_err(|e| HarnessError::Config(format!("failed to serialize config: {e}")))?;
         atomic_write_internal(path, serialized.as_bytes())
+    }
+}
+
+fn is_allowed_private_bind_ip(ip: IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_tailscale_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+            v4.is_private() || v4.is_loopback() || is_tailscale_cgnat
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            let is_ula = (first & 0xfe00) == 0xfc00;
+            v6.is_loopback() || is_ula
+        }
     }
 }
 
@@ -335,5 +399,38 @@ mod tests {
         let parsed: ReasoningEffort = serde_json::from_str("\"off\"").unwrap();
         assert_eq!(parsed, ReasoningEffort::None);
         assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"none\"");
+    }
+
+    #[test]
+    fn validates_tailscale_bind_addr_and_strips_utf8_bom() {
+        // Valid Tailscale CGNAT & RFC1918
+        let ok_ts = AppConfig {
+            tailscale_bind_addr: Some("100.64.12.34:18790".to_string()),
+            ..Default::default()
+        };
+        assert!(ok_ts.validate().is_ok());
+
+        let ok_lan = AppConfig {
+            tailscale_bind_addr: Some("192.168.1.50:18790".to_string()),
+            ..Default::default()
+        };
+        assert!(ok_lan.validate().is_ok());
+
+        // Reject 0.0.0.0, [::], public IP, and invalid format
+        for bad in ["0.0.0.0:18790", "[::]:18790", "8.8.8.8:18790", "not-an-ip"] {
+            let cfg = AppConfig {
+                tailscale_bind_addr: Some(bad.to_string()),
+                ..Default::default()
+            };
+            assert!(cfg.validate().is_err(), "expected rejection for '{bad}'");
+        }
+
+        // UTF-8 BOM tolerance when loading config.json
+        let dir = TempDir::new().unwrap();
+        let (_, path, _) = AppConfig::load_or_create(dir.path()).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("\u{feff}{raw}")).unwrap();
+        let (reloaded, _, _) = AppConfig::load_or_create(dir.path()).unwrap();
+        assert_eq!(reloaded.agent_port, DEFAULT_AGENT_PORT);
     }
 }

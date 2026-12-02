@@ -56,7 +56,7 @@ fn make_repo_and_state() -> (TempDir, TempDir, AppState, String) {
     cfg.approval_mode = ApprovalMode::CautiousAutoApprove;
     cfg.save(&cfg_path).unwrap();
 
-    let (secrets, secrets_path, initial_pw) = SecretsStore::load_or_create(home.path()).unwrap();
+    let (secrets, secrets_path, initial_creds) = SecretsStore::load_or_create(home.path()).unwrap();
     let audit = AuditLogger::new(home.path(), secrets.redactable_secrets()).unwrap();
     let state = AppState::new(
         home.path().to_path_buf(),
@@ -66,7 +66,7 @@ fn make_repo_and_state() -> (TempDir, TempDir, AppState, String) {
         secrets,
         audit,
     );
-    (home, repo, state, initial_pw.unwrap())
+    (home, repo, state, initial_creds.unwrap().password.unwrap())
 }
 
 #[test]

@@ -12,7 +12,8 @@ use std::collections::HashMap;
 
 use crate::approval::{evaluate_policy, ApprovalAction, ApprovalStatus, PolicyVerdict};
 use crate::auth::{
-    build_agent_session_cookie, build_clear_session_cookie, extract_session_cookie,
+    build_agent_session_cookie, build_clear_session_cookie, extract_bearer_token,
+    extract_session_cookie,
 };
 use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor};
 use crate::config::ReasoningEffort;
@@ -104,6 +105,25 @@ async fn require_agent_session(
 
     if let Some(ref t) = token {
         if state.sessions.validate(t).is_some() {
+            return next.run(req).await;
+        }
+    }
+
+    if is_api {
+        let bearer_ok = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(extract_bearer_token)
+            .is_some_and(|tok| {
+                state
+                    .secrets
+                    .read()
+                    .expect("secrets rwlock poisoned")
+                    .verify_connector_bearer_token(tok)
+            });
+
+        if bearer_ok {
             return next.run(req).await;
         }
     }
