@@ -15,6 +15,7 @@ use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_admin_host;
 use crate::state::AppState;
 use crate::tasks::TaskStatus;
+use crate::worker::is_graphify_on_path;
 
 const ADMIN_HTML: &str = include_str!("../ui/admin.html");
 
@@ -75,7 +76,7 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "roots": cfg.roots,
         "command_allowlist": cfg.command_allowlist,
         "graphify_enabled": cfg.graphify.enabled,
-        "graphify_on_path": false,
+        "graphify_on_path": is_graphify_on_path(),
         "worker": {
             "base_url": cfg.worker.base_url,
             "model": cfg.worker.model,

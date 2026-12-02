@@ -10,3 +10,4 @@ pub mod server;
 pub mod state;
 pub mod tasks;
 pub mod tools_direct;
+pub mod worker;

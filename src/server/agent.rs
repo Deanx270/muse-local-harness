@@ -21,6 +21,7 @@ use crate::server::host_guard::require_agent_host;
 use crate::state::AppState;
 use crate::tasks::{compile_worker_brief, TaskRecord, TaskStatus};
 use crate::tools_direct::{list_files, read_lines, search_code};
+use crate::worker::spawn_api_worker;
 
 const AGENT_HTML: &str = include_str!("../ui/agent.html");
 
@@ -473,23 +474,31 @@ async fn api_create_task(
                         match curr.status {
                             ApprovalStatus::Approved => {
                                 if let Some(t) = state_bg.tasks.get(&task_id_bg) {
-                                    let cfg_bg = state_bg.config_snapshot();
-                                    let jail_bg = state_bg.fs_jail();
-                                    if let Ok(rdir) = jail_bg.canonical_root(&t.root) {
-                                        let brief = compile_worker_brief(
-                                            &t.id,
-                                            &t.root,
-                                            &rdir,
-                                            &cfg_bg.blackboard_dir,
-                                            &t.prompt,
-                                            t.verify_command.as_deref(),
-                                            cfg_bg.graphify.enabled,
-                                        );
+                                    if t.mode == "API_WORKER" {
                                         let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                            rec.status = TaskStatus::WaitingManualHandoff;
-                                            rec.worker_brief_md = Some(brief);
+                                            rec.status = TaskStatus::Running;
                                             rec.pending_approval_id = None;
                                         });
+                                        spawn_api_worker(state_bg.clone(), task_id_bg.clone());
+                                    } else {
+                                        let cfg_bg = state_bg.config_snapshot();
+                                        let jail_bg = state_bg.fs_jail();
+                                        if let Ok(rdir) = jail_bg.canonical_root(&t.root) {
+                                            let brief = compile_worker_brief(
+                                                &t.id,
+                                                &t.root,
+                                                &rdir,
+                                                &cfg_bg.blackboard_dir,
+                                                &t.prompt,
+                                                t.verify_command.as_deref(),
+                                                cfg_bg.graphify.enabled,
+                                            );
+                                            let _ = state_bg.tasks.update(&task_id_bg, |rec| {
+                                                rec.status = TaskStatus::WaitingManualHandoff;
+                                                rec.worker_brief_md = Some(brief);
+                                                rec.pending_approval_id = None;
+                                            });
+                                        }
                                     }
                                 }
                                 break;
@@ -576,6 +585,9 @@ async fn api_create_task(
     };
 
     state.tasks.insert(record.clone());
+    if record.status == TaskStatus::Running && record.mode == "API_WORKER" {
+        spawn_api_worker(state.clone(), task_id.clone());
+    }
     state.audit.log(
         "task_created",
         "agent",
