@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::Html;
 use axum::routing::{get, post};
@@ -23,6 +24,7 @@ const ADMIN_HTML: &str = include_str!("../ui/admin.html");
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/", get(get_admin_home))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/settings", post(api_admin_update_settings))

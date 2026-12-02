@@ -31,6 +31,7 @@ const LOGIN_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:,">
 <title>Muse Local Harness - Sign In</title>
 <style>
 body { font-family: sans-serif; max-width: 460px; margin: 40px auto; padding: 0 16px; }
@@ -55,6 +56,7 @@ button { margin-top: 16px; padding: 8px 16px; }
 
 pub fn router(state: AppState) -> Router {
     let public_routes = Router::new()
+        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .route("/login", get(get_login).post(post_login))
         .route("/logout", post(post_logout));
 
