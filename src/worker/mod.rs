@@ -6,6 +6,8 @@ use reqwest::Client;
 use serde_json::{json, Value};
 
 use crate::config::ReasoningEffort;
+use crate::escalation::{generate_escalation_brief, should_escalate_3_strike};
+use crate::graphify::maybe_update_graphify;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::state::AppState;
 use crate::tasks::TaskStatus;
@@ -23,6 +25,9 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
     let Some(task) = state.tasks.get(&task_id) else {
         return;
     };
+    if task.status == TaskStatus::Escalated3Strike {
+        return;
+    }
 
     let cfg = state.config_snapshot();
     let api_key = state
@@ -311,35 +316,34 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
     }
 
     // Auto-run `graphify update .` ONLY if graphify.enabled && graphify on PATH && graphify-out/ exists
-    if aborted_error.is_none()
-        && cfg.graphify.enabled
-        && is_graphify_on_path()
-        && repo_dir.join("graphify-out").is_dir()
-    {
-        let _ = run_command_in_dir(
-            &repo_dir,
-            "graphify update .",
-            60,
-            cfg.limits.max_output_tail_lines,
-            Some(&state.active_job),
-        )
-        .await;
+    if aborted_error.is_none() && verify_ok {
+        let _ = maybe_update_graphify(&cfg, &repo_dir, Some(&state.active_job)).await;
     }
 
     let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
 
-    let _ = state.tasks.update(&task_id, |rec| {
+    let updated = state.tasks.update(&task_id, |rec| {
         if rec.status == TaskStatus::Killed {
             return;
         }
-        rec.git_diff = Some(diff);
-        rec.verify_output = verify_output;
+        rec.git_diff = Some(diff.clone());
+        rec.verify_output = verify_output.clone();
         if let Some(err) = aborted_error {
             rec.status = TaskStatus::Failed;
+            rec.recent_failures.push(err.clone());
             rec.summary = Some(err);
         } else if !verify_ok {
             rec.status = TaskStatus::Failed;
-            rec.consecutive_failures += 1;
+            let cmd_label = rec.verify_command.clone().unwrap_or_default();
+            if rec.last_failed_command.as_deref() == Some(cmd_label.as_str()) {
+                rec.consecutive_failures += 1;
+            } else {
+                rec.last_failed_command = Some(cmd_label);
+                rec.consecutive_failures = 1;
+            }
+            if let Some(ref vo) = verify_output {
+                rec.recent_failures.push(vo.clone());
+            }
             rec.summary = Some(
                 final_summary
                     .unwrap_or_else(|| "Worker completed edits, but verification failed.".to_string()),
@@ -352,6 +356,28 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
             );
         }
     });
+
+    if let Ok(curr) = updated {
+        if let Some(trigger_reason) = should_escalate_3_strike(&curr) {
+            if let Ok((esc_path, esc_md)) =
+                generate_escalation_brief(&jail, &cfg, &curr, &repo_dir, &trigger_reason, &diff)
+            {
+                let _ = state.tasks.update(&task_id, |rec| {
+                    rec.status = TaskStatus::Escalated3Strike;
+                    rec.escalation_path = Some(esc_path.clone());
+                    rec.escalation_content = Some(esc_md.clone());
+                    rec.summary = Some(format!("ESCALATED (3-Strike): {trigger_reason}"));
+                });
+                state.audit.log(
+                    "three_strike_escalation",
+                    "worker",
+                    "system",
+                    "escalated",
+                    json!({ "task_id": task_id, "reason": trigger_reason, "escalation_path": esc_path }),
+                );
+            }
+        }
+    }
 }
 
 pub fn is_graphify_on_path() -> bool {

@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
 
 use crate::approval::{build_unified_diff, ApprovalAction};
+use crate::blackboard::{write_blackboard_file, BlackboardActor};
 use crate::error::HarnessError;
+use crate::graphify::run_graphify_query;
 use crate::runner::run_command_in_dir;
 use crate::state::AppState;
 use crate::tools_direct::{list_files, read_lines, search_code};
@@ -338,24 +340,15 @@ pub async fn execute_worker_tool(
                 .get("target")
                 .and_then(|v| v.as_str())
                 .unwrap_or("WORKER_NOTES.md");
-            if target != "WORKER_NOTES.md" && target != "HANDOFF.md" {
-                return Err(HarnessError::Forbidden(
-                    "write_worker_notes may only target WORKER_NOTES.md or HANDOFF.md".to_string(),
-                ));
-            }
-            let rel = format!("{}/{}", cfg.blackboard_dir, target);
-            let final_content = if target == "HANDOFF.md" {
-                let existing = jail
-                    .read_file_bounded(root, &rel)
-                    .ok()
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_default();
-                update_handoff_worker_section(&existing, content)
-            } else {
-                content.to_string()
-            };
-            jail.atomic_write(root, &rel, final_content.as_bytes(), cfg.read_only)?;
-            Ok(ToolOutcome::Output(format!("Updated {rel}")))
+            let msg = write_blackboard_file(
+                &jail,
+                &cfg,
+                BlackboardActor::Worker,
+                root,
+                target,
+                content,
+            )?;
+            Ok(ToolOutcome::Output(msg))
         }
         "ask_clarification" => {
             let question = args
@@ -379,25 +372,16 @@ pub async fn execute_worker_tool(
             Ok(ToolOutcome::ClarificationRequested(question))
         }
         "query_graphify" => {
-            if !cfg.graphify.enabled {
-                return Err(HarnessError::Forbidden(
-                    "query_graphify is disabled".to_string(),
-                ));
-            }
             let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("query");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let target = args.get("target").and_then(|v| v.as_str());
             let repo_dir = jail.canonical_root(root)?;
-            let cmd = match (mode, target) {
-                ("path", Some(t)) => format!("graphify path \"{query}\" \"{t}\""),
-                ("explain", _) => format!("graphify explain \"{query}\""),
-                _ => format!("graphify query \"{query}\""),
-            };
-            let out = run_command_in_dir(
+            let out = run_graphify_query(
+                &cfg,
                 &repo_dir,
-                &cmd,
-                30,
-                cfg.limits.max_output_tail_lines,
+                mode,
+                query,
+                target,
                 Some(&state.active_job),
             )
             .await?;

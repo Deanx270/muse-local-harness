@@ -221,7 +221,9 @@
       var totalCost = tasks.reduce(function(acc, t) { return acc + (t.cost_usd || 0); }, 0);
       el('adm-cost').textContent = totalCost.toFixed(4);
 
-      var waiting = tasks.find(function(t) { return t.status === 'WAITING_MANUAL_HANDOFF'; });
+      var waiting = tasks.find(function(t) {
+        return t.status === 'WAITING_MANUAL_HANDOFF' || (t.status === 'FAILED' && t.mode === 'MANUAL_HANDOFF');
+      });
       if (waiting) {
         el('handoff-empty').classList.add('hidden');
         el('handoff-active').classList.remove('hidden');
@@ -236,11 +238,13 @@
 
       var esc = tasks.find(function(t) { return t.status === 'ESCALATED_3_STRIKE'; });
       if (esc && esc.escalation_content) {
+        el('escalation-section').classList.remove('hidden');
         el('escalation-empty').classList.add('hidden');
         el('escalation-active').classList.remove('hidden');
         latestEscalation = esc.escalation_content;
         el('esc-content').textContent = latestEscalation;
       } else {
+        el('escalation-section').classList.add('hidden');
         el('escalation-empty').classList.remove('hidden');
         el('escalation-active').classList.add('hidden');
       }

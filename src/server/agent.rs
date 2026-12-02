@@ -14,8 +14,10 @@ use crate::approval::{evaluate_policy, ApprovalAction, ApprovalStatus, PolicyVer
 use crate::auth::{
     build_agent_session_cookie, build_clear_session_cookie, extract_session_cookie,
 };
+use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor};
 use crate::config::ReasoningEffort;
 use crate::error::HarnessError;
+use crate::graphify::run_graphify_query;
 use crate::runner::run_command_in_dir;
 use crate::server::host_guard::require_agent_host;
 use crate::state::AppState;
@@ -398,7 +400,6 @@ struct GraphifyQueryRequest {
     root: String,
     mode: String,
     query: String,
-    #[allow(dead_code)]
     target: Option<String>,
 }
 
@@ -407,15 +408,30 @@ async fn api_direct_graphify(
     Json(req): Json<GraphifyQueryRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
     let cfg = state.config_snapshot();
-    if !cfg.graphify.enabled {
-        return Err(HarnessError::Forbidden(
-            "Graphify is disabled in configuration".to_string(),
-        ));
-    }
-    let _ = (&req.root, &req.mode, &req.query);
-    Err(HarnessError::BadRequest(
-        "Graphify CLI runner will be wired in Phase 4".to_string(),
-    ))
+    let jail = state.fs_jail();
+    let repo_dir = jail.canonical_root(&req.root)?;
+    let out = run_graphify_query(
+        &cfg,
+        &repo_dir,
+        &req.mode,
+        &req.query,
+        req.target.as_deref(),
+        Some(&state.active_job),
+    )
+    .await?;
+
+    state.audit.log(
+        "direct_graphify",
+        "agent",
+        "muse-agent",
+        if out.succeeded() { "ok" } else { "failed" },
+        json!({ "root": req.root, "mode": req.mode }),
+    );
+
+    Ok(Json(json!({
+        "exit_code": out.exit_code,
+        "output": out.combined_tail(),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -580,6 +596,7 @@ async fn api_create_task(
         recent_failures: Vec::new(),
         file_patch_counts: HashMap::new(),
         escalation_path: None,
+        escalation_content: None,
         created_at: now,
         updated_at: now,
     };
@@ -647,36 +664,48 @@ async fn api_blackboard_write(
     Json(req): Json<BlackboardWriteRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
     let cfg = state.config_snapshot();
-    if cfg.read_only {
-        return Err(HarnessError::ReadOnly);
-    }
-    if matches!(
-        req.file.as_str(),
-        "WORKER_NOTES.md" | "SESSION_HANDOFF.md" | "ESCALATION.md"
-    ) {
-        return Err(HarnessError::Forbidden(format!(
-            "Muse cannot overwrite worker/system-owned file '{}'",
-            req.file
-        )));
-    }
     let jail = state.fs_jail();
-    let rel = format!("{}/{}", cfg.blackboard_dir, req.file);
-    jail.atomic_write(&req.root, &rel, req.content.as_bytes(), cfg.read_only)?;
-    Ok(Json(json!({ "status": "ok", "message": format!("Saved {}", req.file) })))
+    let msg = write_blackboard_file(
+        &jail,
+        &cfg,
+        BlackboardActor::Muse,
+        &req.root,
+        &req.file,
+        &req.content,
+    )?;
+    state.audit.log(
+        "blackboard_write",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "root": req.root, "file": req.file }),
+    );
+    Ok(Json(json!({ "status": "ok", "message": msg })))
 }
 
 #[derive(Deserialize)]
 struct BlackboardCompactRequest {
-    #[allow(dead_code)]
     root: String,
-    #[allow(dead_code)]
     summary: String,
 }
 
 async fn api_blackboard_compact(
-    Json(_req): Json<BlackboardCompactRequest>,
+    State(state): State<AppState>,
+    Json(req): Json<BlackboardCompactRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    Err(HarnessError::BadRequest(
-        "Session compaction engine will be completed in Phase 4".to_string(),
-    ))
+    let cfg = state.config_snapshot();
+    let jail = state.fs_jail();
+    let result = compact_session(&jail, &cfg, &req.root, &req.summary)?;
+    state.audit.log(
+        "blackboard_compacted",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "root": req.root,
+            "session_handoff": result.session_handoff_path,
+            "archived_count": result.archived_files.len(),
+        }),
+    );
+    Ok(Json(json!(result)))
 }

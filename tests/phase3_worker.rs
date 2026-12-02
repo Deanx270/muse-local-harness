@@ -248,6 +248,7 @@ fn setup_worker_state(
         recent_failures: Vec::new(),
         file_patch_counts: Default::default(),
         escalation_path: None,
+        escalation_content: None,
         created_at: now,
         updated_at: now,
     });

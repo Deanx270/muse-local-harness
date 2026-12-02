@@ -18,6 +18,7 @@ pub enum TaskStatus {
     Running,
     NeedsClarification,
     Completed,
+    #[serde(rename = "ESCALATED_3_STRIKE")]
     Escalated3Strike,
     Failed,
     Killed,
@@ -52,6 +53,7 @@ pub struct TaskRecord {
     pub recent_failures: Vec<String>,
     pub file_patch_counts: HashMap<String, u32>,
     pub escalation_path: Option<String>,
+    pub escalation_content: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

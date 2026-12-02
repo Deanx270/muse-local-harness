@@ -1,9 +1,13 @@
 pub mod approval;
 pub mod audit;
 pub mod auth;
+pub mod blackboard;
 pub mod config;
+pub mod dns_check;
 pub mod error;
+pub mod escalation;
 pub mod fs_jail;
+pub mod graphify;
 pub mod runner;
 pub mod secrets;
 pub mod server;

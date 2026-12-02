@@ -6,6 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 use muse_local_harness::audit::AuditLogger;
 use muse_local_harness::config::{resolve_harness_home, AppConfig};
+use muse_local_harness::dns_check::check_agent_host_dns;
 use muse_local_harness::secrets::SecretsStore;
 use muse_local_harness::server::{admin, agent};
 use muse_local_harness::state::AppState;
@@ -44,7 +45,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent_url = format!("http://{}:{}", config.agent_host_alias, config.agent_port);
     let admin_url = format!("http://127.0.0.1:{}", config.admin_port);
 
+    let dns_warning = check_agent_host_dns(&config.agent_host_alias, config.agent_port);
+    if let Some(ref warn_msg) = dns_warning {
+        tracing::warn!("{warn_msg}");
+    }
+
     let state = AppState::new(home_dir, config_path, secrets_path, config, secrets, audit);
+    *state.dns_warning.write().expect("dns warning lock poisoned") = dns_warning;
 
     state.audit.log(
         "daemon_start",

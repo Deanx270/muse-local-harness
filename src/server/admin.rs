@@ -11,6 +11,8 @@ use serde_json::json;
 
 use crate::config::{ApprovalMode, ReasoningEffort};
 use crate::error::HarnessError;
+use crate::escalation::{generate_escalation_brief, should_escalate_3_strike};
+use crate::graphify::maybe_update_graphify;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_admin_host;
 use crate::state::AppState;
@@ -255,7 +257,12 @@ async fn api_admin_complete_manual(
         .tasks
         .get(&id)
         .ok_or_else(|| HarnessError::NotFound(format!("task '{id}' not found")))?;
-    if task.status != TaskStatus::WaitingManualHandoff {
+    if task.status == TaskStatus::Escalated3Strike {
+        return Err(HarnessError::Forbidden(
+            "Task is frozen by the 3-strike circuit breaker (ESCALATED_3_STRIKE); inspect ESCALATION.md".to_string(),
+        ));
+    }
+    if task.status != TaskStatus::WaitingManualHandoff && task.status != TaskStatus::Failed {
         return Err(HarnessError::BadRequest(format!(
             "task '{id}' is not waiting for manual handoff (status={:?})",
             task.status
@@ -289,6 +296,10 @@ async fn api_admin_complete_manual(
         }
     }
 
+    if verify_ok {
+        let _ = maybe_update_graphify(&cfg, &repo_dir, Some(&state.active_job)).await;
+    }
+
     let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
 
     let updated = state.tasks.update(&id, |rec| {
@@ -304,21 +315,51 @@ async fn api_admin_complete_manual(
                     .unwrap_or_else(|| "Manual handoff completed and diff captured.".to_string()),
             );
         } else {
+            let cmd_label = rec.verify_command.clone().unwrap_or_default();
+            if rec.last_failed_command.as_deref() == Some(cmd_label.as_str()) {
+                rec.consecutive_failures += 1;
+            } else {
+                rec.last_failed_command = Some(cmd_label);
+                rec.consecutive_failures = 1;
+            }
+            if let Some(ref vo) = verify_output_str {
+                rec.recent_failures.push(vo.clone());
+            }
             rec.status = TaskStatus::Failed;
-            rec.consecutive_failures += 1;
             rec.summary = Some("Manual handoff verification failed.".to_string());
         }
     })?;
+
+    let final_task = if let Some(trigger_reason) = should_escalate_3_strike(&updated) {
+        let (esc_path, esc_md) =
+            generate_escalation_brief(&jail, &cfg, &updated, &repo_dir, &trigger_reason, &diff)?;
+        let frozen = state.tasks.update(&id, |rec| {
+            rec.status = TaskStatus::Escalated3Strike;
+            rec.escalation_path = Some(esc_path.clone());
+            rec.escalation_content = Some(esc_md.clone());
+            rec.summary = Some(format!("ESCALATED (3-Strike): {trigger_reason}"));
+        })?;
+        state.audit.log(
+            "three_strike_escalation",
+            "admin",
+            "system",
+            "escalated",
+            json!({ "task_id": id, "reason": trigger_reason, "escalation_path": esc_path }),
+        );
+        frozen
+    } else {
+        updated
+    };
 
     state.audit.log(
         "manual_handoff_completed",
         "admin",
         "human-operator",
         if verify_ok { "ok" } else { "verify_failed" },
-        json!({ "task_id": id, "root": updated.root }),
+        json!({ "task_id": id, "root": final_task.root, "status": final_task.status }),
     );
 
-    Ok(Json(json!({ "task": updated })))
+    Ok(Json(json!({ "task": final_task })))
 }
 
 async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value> {
