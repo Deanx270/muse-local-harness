@@ -424,17 +424,30 @@ pub fn apply_unique_search_replace(
         ));
     }
     let count = content.matches(old_block).count();
-    if count == 0 {
-        return Err(HarnessError::BadRequest(
-            "old_block not found in target file".to_string(),
-        ));
+    if count == 1 {
+        return Ok(content.replacen(old_block, new_block, 1));
     }
     if count > 1 {
         return Err(HarnessError::BadRequest(format!(
             "old_block matched {count} times; must match uniquely (use more context or replace_lines)"
         )));
     }
-    Ok(content.replacen(old_block, new_block, 1))
+    if content.contains("\r\n") {
+        let crlf_old = old_block.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf_count = content.matches(&crlf_old).count();
+        if crlf_count == 1 {
+            let crlf_new = new_block.replace("\r\n", "\n").replace('\n', "\r\n");
+            return Ok(content.replacen(&crlf_old, &crlf_new, 1));
+        }
+        if crlf_count > 1 {
+            return Err(HarnessError::BadRequest(format!(
+                "old_block matched {crlf_count} times; must match uniquely (use more context or replace_lines)"
+            )));
+        }
+    }
+    Err(HarnessError::BadRequest(
+        "old_block not found in target file".to_string(),
+    ))
 }
 
 pub fn apply_replace_lines(
@@ -448,6 +461,7 @@ pub fn apply_replace_lines(
             "start_line must be >= 1 and end_line >= start_line".to_string(),
         ));
     }
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
     let trailing_newline = content.ends_with('\n');
     let mut lines: Vec<&str> = content.lines().collect();
     if start_line > lines.len() {
@@ -463,9 +477,9 @@ pub fn apply_replace_lines(
         new_content.lines().collect()
     };
     lines.splice((start_line - 1)..clamped_end, replacement);
-    let mut out = lines.join("\n");
-    if trailing_newline && !out.ends_with('\n') {
-        out.push('\n');
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.ends_with(eol) {
+        out.push_str(eol);
     }
     Ok(out)
 }
@@ -515,5 +529,16 @@ mod tests {
         assert!(with
             .iter()
             .any(|t| t["function"]["name"] == "query_graphify"));
+    }
+
+    #[test]
+    fn search_replace_and_replace_lines_preserve_crlf() {
+        let crlf_src = "line1\r\nline2\r\nline3\r\n";
+        let sr_out =
+            apply_unique_search_replace(crlf_src, "line1\nline2", "line1\nline2_mod").unwrap();
+        assert_eq!(sr_out, "line1\r\nline2_mod\r\nline3\r\n");
+
+        let rl_out = apply_replace_lines(crlf_src, 2, 2, "new2\nnew2b").unwrap();
+        assert_eq!(rl_out, "line1\r\nnew2\r\nnew2b\r\nline3\r\n");
     }
 }

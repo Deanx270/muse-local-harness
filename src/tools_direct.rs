@@ -263,6 +263,112 @@ fn glob_to_regex(glob: &str) -> Result<Regex, HarnessError> {
         .map_err(|e| HarnessError::BadRequest(format!("invalid glob '{glob}': {e}")))
 }
 
+/// Guess a MIME type from a file extension for binary download responses.
+pub fn guess_mime_type(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "json" => "application/json",
+        "txt" | "md" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Encode bytes as standard RFC 4648 Base64.
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Decode standard RFC 4648 Base64 (ignoring ASCII whitespace).
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, HarnessError> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err(HarnessError::BadRequest(
+            "invalid base64 length".to_string(),
+        ));
+    }
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    fn val(b: u8) -> Result<u8, HarnessError> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(HarnessError::BadRequest(format!(
+                "invalid base64 character '{}'",
+                b as char
+            ))),
+        }
+    }
+
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    let (chunks, _) = clean.as_chunks::<4>();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        if chunk[0] == b'=' || chunk[1] == b'=' {
+            return Err(HarnessError::BadRequest("invalid base64 padding".to_string()));
+        }
+        let a = val(chunk[0])? as u32;
+        let b = val(chunk[1])? as u32;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if (pad2 || pad3) && !is_last {
+            return Err(HarnessError::BadRequest(
+                "unexpected '=' before end of base64 payload".to_string(),
+            ));
+        }
+        if pad2 && !pad3 {
+            return Err(HarnessError::BadRequest("invalid base64 padding".to_string()));
+        }
+        let c = if pad2 { 0 } else { val(chunk[2])? as u32 };
+        let d = if pad3 { 0 } else { val(chunk[3])? as u32 };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xFF) as u8);
+        if !pad2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if !pad3 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +410,24 @@ mod tests {
         let lines = read_lines(&jail, "demo", "src/main.rs", 2, 3).unwrap();
         assert_eq!(lines.total_lines, 4);
         assert_eq!(lines.content, "2:     let x = 42;\n3:     println!(\"{x}\");");
+    }
+
+    #[test]
+    fn base64_roundtrips_and_rejects_invalid_input() {
+        let samples: &[&[u8]] = &[
+            b"",
+            b"a",
+            b"ab",
+            b"abc",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+        ];
+        for raw in samples {
+            let enc = base64_encode(raw);
+            let dec = base64_decode(&enc).unwrap();
+            assert_eq!(dec, *raw);
+        }
+        assert!(base64_decode("abc").is_err());
+        assert!(base64_decode("ab$d").is_err());
+        assert!(base64_decode("a=cd").is_err());
     }
 }

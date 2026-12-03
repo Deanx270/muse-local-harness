@@ -228,6 +228,96 @@ pub fn is_command_allowlisted(command: &str, allowlist: &[String]) -> bool {
     })
 }
 
+fn split_shell_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = command.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                cur.push(ch);
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                cur.push(ch);
+            }
+            ';' | '|' | '&' | '\n' | '\r' if !in_single && !in_double => {
+                if (ch == '|' || ch == '&') && chars.peek() == Some(&ch) {
+                    chars.next();
+                }
+                let trimmed = cur.trim().to_string();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed);
+                }
+                cur.clear();
+            }
+            other => cur.push(other),
+        }
+    }
+    let trimmed = cur.trim().to_string();
+    if !trimmed.is_empty() {
+        segments.push(trimmed);
+    }
+    segments
+}
+
+fn parse_git_segment(segment: &str) -> Option<(String, Vec<String>)> {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    let first = tokens.first()?;
+    let bin = first.trim_matches(|c| c == '"' || c == '\'');
+    if !bin.eq_ignore_ascii_case("git") && !bin.eq_ignore_ascii_case("git.exe") {
+        return None;
+    }
+
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        let sub = tok.to_ascii_lowercase();
+        let args = tokens[i + 1..].iter().map(|s| s.to_string()).collect();
+        return Some((sub, args));
+    }
+    None
+}
+
+/// Return true if any shell segment executes `git push`.
+pub fn is_git_push_command(cmd: &str) -> bool {
+    split_shell_segments(cmd).into_iter().any(|seg| {
+        parse_git_segment(&seg).is_some_and(|(sub, _)| sub == "push")
+    })
+}
+
+/// Return true if any shell segment executes a destructive git command
+/// (`push --force`/`-f`/`--mirror`/`--delete`, `reset --hard`, or `clean` with `-f`/`--force`).
+pub fn is_destructive_git_command(cmd: &str) -> bool {
+    split_shell_segments(cmd).into_iter().any(|seg| {
+        let Some((sub, args)) = parse_git_segment(&seg) else {
+            return false;
+        };
+        match sub.as_str() {
+            "push" => args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--force" | "-f" | "--mirror" | "--delete")),
+            "reset" => args.iter().any(|a| a == "--hard"),
+            "clean" => args.iter().any(|a| {
+                a == "--force" || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+            }),
+            _ => false,
+        }
+    })
+}
+
 /// Tail text to at most `max_lines` lines and return `(tail, was_truncated)`.
 pub fn tail_lines(text: &str, max_lines: usize) -> (String, bool) {
     if max_lines == 0 {
@@ -445,6 +535,21 @@ mod tests {
         assert!(!is_command_allowlisted("cargo test | findstr foo", &allowlist));
         assert!(!is_command_allowlisted("cargo testing", &allowlist));
         assert!(!is_command_allowlisted("powershell -c dir", &allowlist));
+    }
+
+    #[test]
+    fn detects_git_push_and_destructive_git_commands() {
+        assert!(is_git_push_command("git push origin main"));
+        assert!(is_git_push_command("git -C repo add . && git push -u origin nana"));
+        assert!(!is_git_push_command("git commit -m \"git push\""));
+
+        assert!(is_destructive_git_command("git push --force"));
+        assert!(is_destructive_git_command("git status && git push -f origin main"));
+        assert!(is_destructive_git_command("git reset --hard HEAD~1"));
+        assert!(is_destructive_git_command("git clean -fdx"));
+        assert!(!is_destructive_git_command("git push -u origin nana"));
+        assert!(!is_destructive_git_command("git push --force-with-lease"));
+        assert!(!is_destructive_git_command("git commit -m \"reset --hard\""));
     }
 
     #[test]

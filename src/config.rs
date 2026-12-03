@@ -16,6 +16,7 @@ pub const DEFAULT_ADMIN_PORT: u16 = 18791;
 pub enum ApprovalMode {
     Strict,
     CautiousAutoApprove,
+    Turbo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +146,9 @@ pub struct AppConfig {
     /// Specific folders outside `roots` that are always approved for read-only reference / copy.
     #[serde(default)]
     pub external_read_roots: Vec<PathBuf>,
+    /// When true in `Turbo` mode, `git push` commands still ask for human approval.
+    #[serde(default)]
+    pub turbo_require_push_approval: bool,
     pub blackboard_dir: String,
     pub command_allowlist: Vec<String>,
     pub command_timeout_secs: u64,
@@ -168,6 +172,7 @@ impl Default for AppConfig {
             roots: BTreeMap::new(),
             allow_external_reads_always: false,
             external_read_roots: Vec::new(),
+            turbo_require_push_approval: false,
             blackboard_dir: ".muse-harness".to_string(),
             command_allowlist: vec![
                 "cargo check".to_string(),
@@ -175,6 +180,15 @@ impl Default for AppConfig {
                 "cargo clippy".to_string(),
                 "git status".to_string(),
                 "git diff".to_string(),
+                "git log".to_string(),
+                "git branch".to_string(),
+                "git checkout".to_string(),
+                "git switch".to_string(),
+                "git add".to_string(),
+                "git commit".to_string(),
+                "git push".to_string(),
+                "node -c".to_string(),
+                "node ".to_string(),
                 "npm test".to_string(),
                 "pytest".to_string(),
             ],

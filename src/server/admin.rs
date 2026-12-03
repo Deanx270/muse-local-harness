@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -13,13 +14,14 @@ use serde_json::json;
 use crate::config::{ApprovalMode, ReasoningEffort};
 use crate::error::HarnessError;
 use crate::escalation::{generate_escalation_brief, should_escalate_3_strike};
-use crate::fs_jail::display_clean_path;
+use crate::fs_jail::{display_clean_path, resolve_external_read_path, FsJail};
 use crate::graphify::maybe_update_graphify;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_admin_host;
 use crate::state::AppState;
 use crate::tasks::TaskStatus;
 use crate::worker::is_graphify_on_path;
+use crate::worker::tools::reject_blackboard_bypass;
 
 const ADMIN_HTML: &str = include_str!("../ui/admin.html");
 
@@ -29,6 +31,12 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(get_admin_home))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/settings", post(api_admin_update_settings))
+        .route(
+            "/api/admin/approval-mode",
+            post(api_admin_set_approval_mode),
+        )
+        .route("/api/admin/git-review", get(api_admin_git_review))
+        .route("/api/admin/git-revert", post(api_admin_git_revert))
         .route(
             "/api/admin/secrets/worker-key",
             post(api_admin_update_worker_key),
@@ -83,6 +91,7 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "roots": cfg.roots,
         "allow_external_reads_always": cfg.allow_external_reads_always,
         "external_read_roots": cfg.external_read_roots,
+        "turbo_require_push_approval": cfg.turbo_require_push_approval,
         "command_allowlist": cfg.command_allowlist,
         "graphify_enabled": cfg.graphify.enabled,
         "graphify_on_path": is_graphify_on_path(),
@@ -119,6 +128,7 @@ struct UpdateSettingsRequest {
     roots: Option<BTreeMap<String, PathBuf>>,
     allow_external_reads_always: Option<bool>,
     external_read_roots: Option<Vec<PathBuf>>,
+    turbo_require_push_approval: Option<bool>,
     command_allowlist: Option<Vec<String>>,
     graphify_enabled: Option<bool>,
     worker: Option<WorkerSettingsPatch>,
@@ -164,6 +174,9 @@ async fn api_admin_update_settings(
                 .into_iter()
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect();
+        }
+        if let Some(push_req) = req.turbo_require_push_approval {
+            candidate.turbo_require_push_approval = push_req;
         }
         if let Some(allowlist) = req.command_allowlist {
             candidate.command_allowlist = allowlist;
@@ -248,6 +261,208 @@ async fn api_admin_update_worker_key(
     })))
 }
 
+#[derive(Deserialize)]
+struct SetApprovalModeRequest {
+    approval_mode: ApprovalMode,
+}
+
+async fn api_admin_set_approval_mode(
+    State(state): State<AppState>,
+    Json(req): Json<SetApprovalModeRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    {
+        let mut cfg = state.config.write().expect("config rwlock poisoned");
+        let mut candidate = cfg.clone();
+        candidate.approval_mode = req.approval_mode;
+        candidate.save(&state.config_path)?;
+        *cfg = candidate;
+    }
+
+    state.audit.log(
+        "admin_approval_mode_updated",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "approval_mode": req.approval_mode }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "approval_mode": req.approval_mode,
+    })))
+}
+
+#[derive(Deserialize)]
+struct GitReviewQuery {
+    root: String,
+}
+
+async fn run_git_args(
+    repo_dir: &std::path::Path,
+    args: &[&str],
+) -> Result<std::process::Output, HarnessError> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(args)
+        .current_dir(repo_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output()
+        .await
+        .map_err(|e| HarnessError::Internal(format!("failed to invoke git: {e}")))
+}
+
+async fn api_admin_git_review(
+    State(state): State<AppState>,
+    Query(q): Query<GitReviewQuery>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    let repo_dir = state.fs_jail().canonical_root(&q.root)?;
+
+    let branch_out = run_git_args(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    let branch = if branch_out.status.success() {
+        String::from_utf8_lossy(&branch_out.stdout).trim().to_string()
+    } else {
+        "(unknown)".to_string()
+    };
+
+    let exclude_spec = format!(":(exclude){}", cfg.blackboard_dir);
+    let status_out = run_git_args(
+        &repo_dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "-uall",
+            "--",
+            ".",
+            &exclude_spec,
+        ],
+    )
+    .await?;
+    if !status_out.status.success() {
+        return Err(HarnessError::BadRequest(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status_out.stderr).trim()
+        )));
+    }
+
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    let mut files = Vec::new();
+    let mut untracked = Vec::new();
+
+    for line in status_text.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let xy = &line[..2];
+        let rel = line[3..].trim().trim_matches('"').to_string();
+        if rel.is_empty() {
+            continue;
+        }
+        if xy == "??" {
+            untracked.push(rel.clone());
+            files.push(json!({
+                "path": rel,
+                "status": "??",
+                "tracked": false,
+                "diff": "",
+            }));
+        } else {
+            let mut diff_out = run_git_args(
+                &repo_dir,
+                &["-c", "core.quotePath=false", "diff", "HEAD", "--", &rel],
+            )
+            .await?;
+            if !diff_out.status.success() {
+                diff_out = run_git_args(
+                    &repo_dir,
+                    &["-c", "core.quotePath=false", "diff", "--", &rel],
+                )
+                .await?;
+            }
+            let diff_str = String::from_utf8_lossy(&diff_out.stdout).into_owned();
+            files.push(json!({
+                "path": rel,
+                "status": xy.trim(),
+                "tracked": true,
+                "diff": diff_str,
+            }));
+        }
+    }
+
+    Ok(Json(json!({
+        "root": q.root,
+        "branch": branch,
+        "files": files,
+        "untracked": untracked,
+    })))
+}
+
+#[derive(Deserialize)]
+struct GitRevertRequest {
+    root: String,
+    rel_path: Option<String>,
+}
+
+async fn api_admin_git_revert(
+    State(state): State<AppState>,
+    Json(req): Json<GitRevertRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    let repo_dir = state.fs_jail().canonical_root(&req.root)?;
+
+    let target_label = if let Some(ref rp) = req.rel_path {
+        reject_blackboard_bypass(&cfg.blackboard_dir, rp)?;
+        let clean = FsJail::sanitize_rel_path(rp)?;
+        if clean.as_os_str().is_empty() {
+            return Err(HarnessError::BadRequest(
+                "rel_path must name a file (omit rel_path to revert all tracked files)".to_string(),
+            ));
+        }
+        let norm = clean.to_string_lossy().replace('\\', "/");
+        let out = run_git_args(&repo_dir, &["checkout", "--", &norm]).await?;
+        if !out.status.success() {
+            return Err(HarnessError::BadRequest(format!(
+                "git checkout -- '{}' failed: {}",
+                norm,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        norm
+    } else {
+        let out = run_git_args(&repo_dir, &["checkout", "--", "."]).await?;
+        if !out.status.success() {
+            return Err(HarnessError::BadRequest(format!(
+                "git checkout -- . failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        "* (all tracked)".to_string()
+    };
+
+    state.audit.log(
+        "admin_git_revert",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "root": req.root, "reverted": target_label }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "reverted": target_label,
+    })))
+}
+
 async fn api_admin_approvals(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({ "approvals": state.approvals.list() }))
 }
@@ -267,16 +482,26 @@ async fn api_admin_decide(
 ) -> Result<Json<serde_json::Value>, HarnessError> {
     let item = state.approvals.decide(&id, req.approved, req.note.clone())?;
     let scope_applied = req.scope.as_deref().unwrap_or("once");
+    let mut executed_copy: Option<serde_json::Value> = None;
 
     if req.approved {
-        if let crate::approval::ApprovalAction::ExternalRead { ref source_path, .. } = item.action {
+        if let crate::approval::ApprovalAction::ExternalRead {
+            ref operation,
+            ref source_path,
+            ref dest_root,
+            ref dest_rel_path,
+            ..
+        } = item.action
+        {
             match scope_applied {
                 "always_folder" => {
                     let p = std::path::Path::new(source_path);
                     let folder = if p.is_dir() {
                         p.to_path_buf()
                     } else {
-                        p.parent().map(|par| par.to_path_buf()).unwrap_or_else(|| p.to_path_buf())
+                        p.parent()
+                            .map(|par| par.to_path_buf())
+                            .unwrap_or_else(|| p.to_path_buf())
                     };
                     let clean_folder = PathBuf::from(display_clean_path(&folder));
                     let mut cfg = state.config.write().expect("config rwlock poisoned");
@@ -300,6 +525,50 @@ async fn api_admin_decide(
                 }
                 _ => {}
             }
+
+            if operation == "copy" {
+                if let (Some(dr), Some(drp)) = (dest_root, dest_rel_path) {
+                    let cfg = state.config_snapshot();
+                    if cfg.read_only {
+                        return Err(HarnessError::ReadOnly);
+                    }
+                    reject_blackboard_bypass(&cfg.blackboard_dir, drp)?;
+                    let canonical = resolve_external_read_path(source_path, &state.home_dir)?;
+                    let meta = std::fs::metadata(&canonical)?;
+                    if !meta.is_file() {
+                        return Err(HarnessError::BadRequest(format!(
+                            "'{}' is not a regular file",
+                            display_clean_path(&canonical)
+                        )));
+                    }
+                    if meta.len() > cfg.limits.max_write_bytes {
+                        return Err(HarnessError::PayloadTooLarge(format!(
+                            "source file size {} bytes exceeds max_write_bytes ({} bytes)",
+                            meta.len(),
+                            cfg.limits.max_write_bytes
+                        )));
+                    }
+                    let bytes = std::fs::read(&canonical)?;
+                    state.fs_jail().atomic_write(dr, drp, &bytes, cfg.read_only)?;
+                    state.approvals.mark_consumed(&id);
+
+                    let clean_src = display_clean_path(&canonical);
+                    let info = json!({
+                        "source_path": clean_src,
+                        "dest_root": dr,
+                        "dest_rel_path": drp,
+                        "bytes": bytes.len(),
+                    });
+                    state.audit.log(
+                        "external_copy_auto_executed",
+                        "admin",
+                        "human-operator",
+                        "ok",
+                        info.clone(),
+                    );
+                    executed_copy = Some(info);
+                }
+            }
         }
     }
 
@@ -310,7 +579,7 @@ async fn api_admin_decide(
         if req.approved { "approved" } else { "rejected" },
         json!({ "approval_id": id, "scope": scope_applied, "note": req.note }),
     );
-    Ok(Json(json!({ "approval": item })))
+    Ok(Json(json!({ "approval": item, "executed_copy": executed_copy })))
 }
 
 async fn api_admin_tasks(State(state): State<AppState>) -> Json<serde_json::Value> {

@@ -1,5 +1,5 @@
 use axum::body::Body;
-use axum::extract::{Form, Path, State};
+use axum::extract::{DefaultBodyLimit, Form, Path, State};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -18,7 +18,7 @@ use crate::auth::{
     extract_session_cookie,
 };
 use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor};
-use crate::config::ReasoningEffort;
+use crate::config::{ApprovalMode, ReasoningEffort};
 use crate::error::HarnessError;
 use crate::fs_jail::{display_clean_path, resolve_external_read_path};
 use crate::graphify::run_graphify_query;
@@ -28,7 +28,9 @@ use crate::state::AppState;
 use crate::tasks::{
     compile_orchestrator_brief, compile_worker_brief, TaskRecord, TaskStatus,
 };
-use crate::tools_direct::{list_files, read_lines, search_code};
+use crate::tools_direct::{
+    base64_decode, base64_encode, guess_mime_type, list_files, read_lines, search_code,
+};
 use crate::worker::spawn_api_worker;
 use crate::worker::tools::{
     apply_replace_lines, apply_unique_search_replace, reject_blackboard_bypass,
@@ -83,7 +85,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/direct/graphify", post(api_direct_graphify))
         .route("/api/direct/external/list", post(api_direct_external_list))
         .route("/api/direct/external/read", post(api_direct_external_read))
+        .route("/api/direct/external/download", post(api_direct_external_download))
         .route("/api/direct/external/copy", post(api_direct_external_copy))
+        .route(
+            "/api/direct/upload",
+            post(api_direct_upload).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/api/tasks", get(api_list_tasks).post(api_create_task))
         .route("/api/tasks/escalate", post(api_escalate_task))
         .route("/api/tasks/{id}", get(api_get_task))
@@ -261,6 +268,7 @@ struct HealthResponse {
     surface: &'static str,
     execution_mode: &'static str,
     read_only: bool,
+    approval_mode: ApprovalMode,
     graphify_enabled: bool,
     allow_external_reads_always: bool,
     external_read_roots_count: usize,
@@ -274,6 +282,7 @@ async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
         surface: "agent",
         execution_mode: state.execution_mode(),
         read_only: cfg.read_only,
+        approval_mode: cfg.approval_mode,
         graphify_enabled: cfg.graphify.enabled,
         allow_external_reads_always: cfg.allow_external_reads_always,
         external_read_roots_count: cfg.external_read_roots.len(),
@@ -551,12 +560,15 @@ struct DirectRunRequest {
     root: String,
     command: String,
     task_id: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
 }
 
 async fn api_direct_run(
     State(state): State<AppState>,
     Json(req): Json<DirectRunRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
+) -> Result<Response, HarnessError> {
     let cfg = state.config_snapshot();
     let jail = state.fs_jail();
     let repo_dir = jail.canonical_root(&req.root)?;
@@ -565,7 +577,51 @@ async fn api_direct_run(
         root: req.root.clone(),
         command: req.command.clone(),
     };
-    state.gate_action(action, None).await?;
+
+    let already_approved = if let Some(ref aid) = req.approval_id {
+        state
+            .approvals
+            .consume_approved_command(aid, &req.root, &req.command)?
+    } else {
+        false
+    };
+
+    if !already_approved {
+        match evaluate_policy(&cfg, &action, None) {
+            PolicyVerdict::AutoApprove => {}
+            PolicyVerdict::HardBlock(msg) => return Err(HarnessError::Forbidden(msg)),
+            PolicyVerdict::RequireHumanApproval(reason) => {
+                if req.async_approval {
+                    let (item, _notify) = state.approvals.enqueue(action, reason.clone());
+                    state.audit.log(
+                        "run_approval_requested",
+                        "agent",
+                        "muse-agent",
+                        "pending",
+                        json!({
+                            "approval_id": item.id,
+                            "root": req.root,
+                            "command": req.command,
+                        }),
+                    );
+                    return Ok((
+                        StatusCode::ACCEPTED,
+                        Json(json!({
+                            "status": "WAITING_APPROVAL",
+                            "approval_id": item.id,
+                            "root": req.root,
+                            "command": req.command,
+                            "reason": reason,
+                            "message": "Ask the user to approve this command in the Admin Panel at http://127.0.0.1:18791 (or switch to Auto/Turbo), then retry with approval_id.",
+                        })),
+                    )
+                        .into_response());
+                } else {
+                    state.gate_action(action, None).await?;
+                }
+            }
+        }
+    }
 
     let output = run_command_in_dir(
         &repo_dir,
@@ -625,7 +681,8 @@ async fn api_direct_run(
         "output": combined,
         "escalation_recommended": escalation_reason.is_some(),
         "escalation_reason": escalation_reason,
-    })))
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1015,6 +1072,197 @@ async fn api_direct_external_copy(
         "source_path": clean_src,
         "dest_root": req.dest_root,
         "dest_rel_path": req.dest_rel_path,
+        "bytes": bytes.len(),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ExternalDownloadRequest {
+    path: String,
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_external_download(
+    State(state): State<AppState>,
+    Json(req): Json<ExternalDownloadRequest>,
+) -> Result<Response, HarnessError> {
+    let canonical = match gate_external_access(
+        &state,
+        ExternalGateParams {
+            operation: "download",
+            raw_source_path: &req.path,
+            dest_root: None,
+            dest_rel_path: None,
+            reason: req.reason,
+            async_approval: req.async_approval,
+            approval_id: req.approval_id.as_deref(),
+        },
+    )
+    .await?
+    {
+        ExternalGateResult::Proceed(p) => p,
+        ExternalGateResult::PendingApproval(resp) => return Ok(resp),
+    };
+
+    let meta = std::fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(HarnessError::BadRequest(format!(
+            "'{}' is not a regular file",
+            display_clean_path(&canonical)
+        )));
+    }
+    let max_bytes = state.config_snapshot().limits.max_write_bytes;
+    if meta.len() > max_bytes {
+        return Err(HarnessError::PayloadTooLarge(format!(
+            "external file size {} bytes exceeds max_write_bytes ({max_bytes} bytes)",
+            meta.len()
+        )));
+    }
+
+    let bytes = std::fs::read(&canonical)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(HarnessError::PayloadTooLarge(
+            "external file exceeded max_write_bytes".to_string(),
+        ));
+    }
+
+    let mime_type = guess_mime_type(&canonical);
+    let encoded = base64_encode(&bytes);
+    let clean_path = display_clean_path(&canonical);
+
+    state.audit.log(
+        "external_download",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "path": clean_path, "bytes": bytes.len(), "mime_type": mime_type }),
+    );
+
+    Ok(Json(json!({
+        "path": clean_path,
+        "bytes": bytes.len(),
+        "mime_type": mime_type,
+        "base64": encoded,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct DirectUploadRequest {
+    root: String,
+    #[serde(alias = "path")]
+    rel_path: String,
+    base64: String,
+    #[allow(dead_code)]
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_upload(
+    State(state): State<AppState>,
+    Json(req): Json<DirectUploadRequest>,
+) -> Result<Response, HarnessError> {
+    let cfg = state.config_snapshot();
+    if cfg.read_only {
+        return Err(HarnessError::ReadOnly);
+    }
+    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
+
+    let jail = state.fs_jail();
+    let _repo_dir = jail.canonical_root(&req.root)?;
+
+    let bytes = base64_decode(&req.base64)?;
+    if bytes.len() as u64 > cfg.limits.max_write_bytes {
+        return Err(HarnessError::PayloadTooLarge(format!(
+            "decoded upload size {} bytes exceeds max_write_bytes ({} bytes)",
+            bytes.len(),
+            cfg.limits.max_write_bytes
+        )));
+    }
+
+    let action = ApprovalAction::FilePatch {
+        root: req.root.clone(),
+        rel_path: req.rel_path.clone(),
+        new_content: String::new(),
+        unified_diff: format!(
+            "--- /dev/null\n+++ b/{}\n@@ binary upload ({} bytes) @@\n",
+            req.rel_path,
+            bytes.len()
+        ),
+    };
+
+    let already_approved = if let Some(ref aid) = req.approval_id {
+        state
+            .approvals
+            .consume_approved_patch(aid, &req.root, &req.rel_path)?
+    } else {
+        false
+    };
+
+    if !already_approved {
+        match evaluate_policy(&cfg, &action, None) {
+            PolicyVerdict::AutoApprove => {}
+            PolicyVerdict::HardBlock(msg) => return Err(HarnessError::Forbidden(msg)),
+            PolicyVerdict::RequireHumanApproval(reason) => {
+                if req.async_approval {
+                    let (item, _notify) = state.approvals.enqueue(action, reason.clone());
+                    state.audit.log(
+                        "upload_approval_requested",
+                        "agent",
+                        "muse-agent",
+                        "pending",
+                        json!({
+                            "approval_id": item.id,
+                            "root": req.root,
+                            "rel_path": req.rel_path,
+                            "bytes": bytes.len(),
+                        }),
+                    );
+                    return Ok((
+                        StatusCode::ACCEPTED,
+                        Json(json!({
+                            "status": "WAITING_APPROVAL",
+                            "approval_id": item.id,
+                            "root": req.root,
+                            "rel_path": req.rel_path,
+                            "bytes": bytes.len(),
+                            "reason": reason,
+                            "message": "Ask the user to approve this file upload in http://127.0.0.1:18791, then retry with approval_id.",
+                        })),
+                    )
+                        .into_response());
+                } else {
+                    state.gate_action(action, None).await?;
+                }
+            }
+        }
+    }
+
+    let current_ro = state.config_snapshot().read_only;
+    jail.atomic_write(&req.root, &req.rel_path, &bytes, current_ro)?;
+
+    state.audit.log(
+        "direct_upload",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "root": req.root,
+            "rel_path": req.rel_path,
+            "bytes": bytes.len(),
+        }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "rel_path": req.rel_path,
         "bytes": bytes.len(),
     }))
     .into_response())

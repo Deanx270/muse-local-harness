@@ -11,7 +11,7 @@ use tokio::sync::Notify;
 use crate::config::{AppConfig, ApprovalMode};
 use crate::error::HarnessError;
 use crate::fs_jail::is_path_in_external_roots;
-use crate::runner::is_command_allowlisted;
+use crate::runner::{is_command_allowlisted, is_destructive_git_command, is_git_push_command};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -99,7 +99,7 @@ pub fn evaluate_policy(
                 ApprovalMode::Strict => PolicyVerdict::RequireHumanApproval(
                     "Strict mode requires approval for file patches".to_string(),
                 ),
-                ApprovalMode::CautiousAutoApprove => {
+                ApprovalMode::CautiousAutoApprove | ApprovalMode::Turbo => {
                     if let Some(cost) = projected_cost_usd {
                         if cost > cfg.worker.max_cost_usd {
                             return PolicyVerdict::HardBlock(format!(
@@ -133,6 +133,21 @@ pub fn evaluate_policy(
                         )
                     }
                 }
+                ApprovalMode::Turbo => {
+                    if is_destructive_git_command(command) {
+                        PolicyVerdict::RequireHumanApproval(
+                            "Destructive git command requires explicit human approval even in Turbo mode"
+                                .to_string(),
+                        )
+                    } else if cfg.turbo_require_push_approval && is_git_push_command(command) {
+                        PolicyVerdict::RequireHumanApproval(
+                            "git push requires human approval (turbo_require_push_approval is enabled)"
+                                .to_string(),
+                        )
+                    } else {
+                        PolicyVerdict::AutoApprove
+                    }
+                }
             }
         }
         ApprovalAction::LaunchWorker { root, .. } => {
@@ -153,7 +168,9 @@ pub fn evaluate_policy(
                 ApprovalMode::Strict => PolicyVerdict::RequireHumanApproval(
                     "Strict mode requires approval before launching a worker task".to_string(),
                 ),
-                ApprovalMode::CautiousAutoApprove => PolicyVerdict::AutoApprove,
+                ApprovalMode::CautiousAutoApprove | ApprovalMode::Turbo => {
+                    PolicyVerdict::AutoApprove
+                }
             }
         }
         ApprovalAction::ExternalRead {
@@ -358,6 +375,93 @@ impl ApprovalQueue {
         {
             return Err(HarnessError::Forbidden(
                 "approval ID path does not cover the requested external path".to_string(),
+            ));
+        }
+
+        let mut consumed = self.consumed_ids.write().expect("consumed_ids lock poisoned");
+        if consumed.contains(id) {
+            return Err(HarnessError::Forbidden(
+                "one-time approval ID has already been used".to_string(),
+            ));
+        }
+        consumed.insert(id.to_string());
+        Ok(true)
+    }
+
+    /// Mark an approval ID as already consumed (e.g. after auto-executing in Admin).
+    pub fn mark_consumed(&self, id: &str) {
+        self.consumed_ids
+            .write()
+            .expect("consumed_ids lock poisoned")
+            .insert(id.to_string());
+    }
+
+    /// Consume a one-time approved `RunCommand` approval ID after verifying root and command match.
+    pub fn consume_approved_command(
+        &self,
+        id: &str,
+        root: &str,
+        command: &str,
+    ) -> Result<bool, HarnessError> {
+        let item = self
+            .get(id)
+            .ok_or_else(|| HarnessError::NotFound(format!("approval '{id}' not found")))?;
+        if item.status != ApprovalStatus::Approved {
+            return Ok(false);
+        }
+        let ApprovalAction::RunCommand {
+            root: approved_root,
+            command: approved_cmd,
+        } = item.action
+        else {
+            return Err(HarnessError::Forbidden(
+                "approval ID does not correspond to a run command request".to_string(),
+            ));
+        };
+
+        if approved_root != root || approved_cmd != command {
+            return Err(HarnessError::Forbidden(
+                "approval ID command or root does not match request".to_string(),
+            ));
+        }
+
+        let mut consumed = self.consumed_ids.write().expect("consumed_ids lock poisoned");
+        if consumed.contains(id) {
+            return Err(HarnessError::Forbidden(
+                "one-time approval ID has already been used".to_string(),
+            ));
+        }
+        consumed.insert(id.to_string());
+        Ok(true)
+    }
+
+    /// Consume a one-time approved `FilePatch` approval ID after verifying root and relative path match.
+    pub fn consume_approved_patch(
+        &self,
+        id: &str,
+        root: &str,
+        rel_path: &str,
+    ) -> Result<bool, HarnessError> {
+        let item = self
+            .get(id)
+            .ok_or_else(|| HarnessError::NotFound(format!("approval '{id}' not found")))?;
+        if item.status != ApprovalStatus::Approved {
+            return Ok(false);
+        }
+        let ApprovalAction::FilePatch {
+            root: approved_root,
+            rel_path: approved_path,
+            ..
+        } = item.action
+        else {
+            return Err(HarnessError::Forbidden(
+                "approval ID does not correspond to a file patch request".to_string(),
+            ));
+        };
+
+        if approved_root != root || approved_path != rel_path {
+            return Err(HarnessError::Forbidden(
+                "approval ID path or root does not match request".to_string(),
             ));
         }
 

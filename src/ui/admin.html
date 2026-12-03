@@ -19,6 +19,11 @@
   .diff-add { color: #116329; background: #dafbe1; display: block; }
   .diff-del { color: #82071e; background: #ffebe9; display: block; }
   .diff-hdr { color: #0550ae; font-weight: 600; display: block; }
+  .pill-bar { display: inline-flex; gap: 4px; border: 1px solid #8886; border-radius: 999px; padding: 3px; background: #1e1e1e10; }
+  .pill-btn { background: transparent; color: inherit; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.85rem; }
+  .pill-btn.active { background: #0b57d0; color: #fff; }
+  .pill-btn.turbo.active { background: #b45309; color: #fff; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; border: 1px solid #8886; }
   .hidden { display: none; }
   dialog { max-width: 480px; border-radius: 8px; border: 1px solid #8886; padding: 20px; }
 </style>
@@ -34,7 +39,14 @@
       <strong>Active Cost:</strong> $<span id="adm-cost">0.0000</span>
     </p>
   </div>
-  <button type="button" id="kill-btn" class="danger">Kill Active Job</button>
+  <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+    <div class="pill-bar" role="group" aria-label="Permission Mode">
+      <button type="button" class="pill-btn" data-mode="strict" title="Ask before every patch, upload, and command">Request Review</button>
+      <button type="button" class="pill-btn" data-mode="cautious_auto_approve" title="Auto-approve patches & allowlisted commands">Auto</button>
+      <button type="button" class="pill-btn turbo" data-mode="turbo" title="Auto-approve patches, copies & non-destructive commands inside project root">Turbo</button>
+    </div>
+    <button type="button" id="kill-btn" class="danger">Kill Active Job</button>
+  </div>
 </header>
 
 <div id="dns-warning-banner" class="banner-warn hidden"></div>
@@ -67,6 +79,20 @@
   <div id="approvals-list">Loading...</div>
 </section>
 
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+    <h2 style="margin:0;">Review Working Tree Changes</h2>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <select id="rev-root" style="width:auto; min-width:140px; margin-top:0;"></select>
+      <span class="badge">Branch: <span id="rev-branch">-</span></span>
+      <button type="button" id="rev-refresh-btn" class="secondary">Refresh Changes</button>
+      <button type="button" id="rev-revert-all-btn" class="danger">Revert All Tracked</button>
+    </div>
+  </div>
+  <p id="rev-msg" style="margin:6px 0;"></p>
+  <div id="rev-files">Click Refresh Changes or select a root.</div>
+</section>
+
 <div class="grid">
   <section class="card">
     <h2>Safety Policy &amp; Project Roots</h2>
@@ -75,7 +101,9 @@
     <select id="cfg-approval-mode">
       <option value="strict">Strict (Default — ask before writes/commands/worker)</option>
       <option value="cautious_auto_approve">Cautious Auto-Approve</option>
+      <option value="turbo">Turbo (Auto-approve project edits, copies &amp; non-destructive commands)</option>
     </select>
+    <label><input type="checkbox" id="cfg-turbo-push-approval" style="width:auto;"> In Turbo mode, still require approval before <code>git push</code></label>
     <label for="cfg-roots">Named Project Roots (one per line: <code>name=C:\path\to\repo</code>)</label>
     <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
     <label><input type="checkbox" id="cfg-allow-external-always" style="width:auto;"> Always Approve External Reference Fetches (Read-Only Outside Project Roots)</label>
@@ -194,6 +222,10 @@
       currentApprovalMode = s.approval_mode;
       el('cfg-read-only').checked = Boolean(s.read_only);
       el('cfg-approval-mode').value = s.approval_mode;
+      el('cfg-turbo-push-approval').checked = Boolean(s.turbo_require_push_approval);
+      document.querySelectorAll('.pill-btn[data-mode]').forEach(function(btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-mode') === s.approval_mode);
+      });
       el('cfg-tailscale-bind').value = s.tailscale_bind_addr || '';
       el('cfg-extra-hosts').value = (s.extra_agent_hosts || []).join(', ');
       el('key-masked').textContent = s.worker_api_key_masked || '(none — Manual Handoff Mode)';
@@ -207,9 +239,22 @@
       }
 
       if (s.roots) {
-        el('cfg-roots').value = Object.keys(s.roots).map(function(k) {
+        var rootKeys = Object.keys(s.roots);
+        el('cfg-roots').value = rootKeys.map(function(k) {
           return k + '=' + s.roots[k];
         }).join('\n');
+        var revSel = el('rev-root');
+        var prevRoot = revSel.value;
+        revSel.innerHTML = '';
+        rootKeys.forEach(function(k) {
+          var opt = document.createElement('option');
+          opt.value = k;
+          opt.textContent = k;
+          revSel.appendChild(opt);
+        });
+        if (prevRoot && rootKeys.indexOf(prevRoot) !== -1) {
+          revSel.value = prevRoot;
+        }
       }
       el('cfg-allow-external-always').checked = Boolean(s.allow_external_reads_always);
       el('cfg-external-roots').value = (s.external_read_roots || []).join('\n');
@@ -376,6 +421,7 @@
       roots: roots,
       allow_external_reads_always: el('cfg-allow-external-always').checked,
       external_read_roots: externalRoots,
+      turbo_require_push_approval: el('cfg-turbo-push-approval').checked,
       command_allowlist: allowlist
     }).then(function() {
       el('policy-save-msg').textContent = 'Saved.';
@@ -463,7 +509,92 @@
     api('/api/admin/kill', 'POST').then(refreshDynamic);
   });
 
-  loadSettings();
+  function refreshGitReview() {
+    var root = el('rev-root').value;
+    if (!root) {
+      el('rev-files').textContent = 'No project roots configured.';
+      return;
+    }
+    api('/api/admin/git-review?root=' + encodeURIComponent(root), 'GET').then(function(res) {
+      el('rev-branch').textContent = res.branch || '-';
+      var box = el('rev-files');
+      box.innerHTML = '';
+      var files = res.files || [];
+      if (files.length === 0) {
+        box.textContent = 'Working tree is clean (excluding .muse-harness).';
+        return;
+      }
+      files.forEach(function(f) {
+        var wrap = document.createElement('div');
+        wrap.style.borderTop = '1px solid #8884';
+        wrap.style.paddingTop = '8px';
+        wrap.style.marginTop = '8px';
+
+        var hdr = document.createElement('div');
+        hdr.style.display = 'flex';
+        hdr.style.justifyContent = 'space-between';
+        hdr.style.alignItems = 'center';
+        hdr.style.gap = '8px';
+
+        var label = document.createElement('span');
+        label.innerHTML = '<code>' + f.status + '</code> <strong>' + f.path + '</strong>';
+        hdr.appendChild(label);
+
+        if (f.tracked) {
+          var revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'danger';
+          revBtn.textContent = 'Revert File';
+          revBtn.onclick = function() {
+            if (!window.confirm('Revert tracked changes to ' + f.path + '?')) return;
+            api('/api/admin/git-revert', 'POST', { root: root, rel_path: f.path }).then(function() {
+              el('rev-msg').textContent = 'Reverted ' + f.path;
+              refreshGitReview();
+            }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+          };
+          hdr.appendChild(revBtn);
+        }
+        wrap.appendChild(hdr);
+
+        if (f.tracked && f.diff) {
+          wrap.appendChild(renderDiffHtml(f.diff));
+        } else if (!f.tracked) {
+          var note = document.createElement('p');
+          note.style.margin = '4px 0';
+          note.textContent = '(Untracked new file — inspect or remove manually if unwanted; never deleted by harness.)';
+          wrap.appendChild(note);
+        }
+        box.appendChild(wrap);
+      });
+    }).catch(function(e) {
+      el('rev-msg').textContent = 'Error: ' + e.message;
+    });
+  }
+
+  document.querySelectorAll('.pill-btn[data-mode]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var mode = btn.getAttribute('data-mode');
+      api('/api/admin/approval-mode', 'POST', { approval_mode: mode }).then(function() {
+        return loadSettings();
+      }).catch(function(e) {
+        el('policy-save-msg').textContent = 'Error: ' + e.message;
+      });
+    });
+  });
+
+  el('rev-root').addEventListener('change', refreshGitReview);
+  el('rev-refresh-btn').addEventListener('click', refreshGitReview);
+  el('rev-revert-all-btn').addEventListener('click', function() {
+    var root = el('rev-root').value;
+    if (!root) return;
+    if (!window.confirm('Revert ALL tracked working-tree changes in root "' + root + '"? Untracked files are preserved.')) return;
+    api('/api/admin/git-revert', 'POST', { root: root, rel_path: null }).then(function() {
+      el('rev-msg').textContent = 'Reverted all tracked changes in ' + root + '.';
+      refreshGitReview();
+    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+  });
+
+  loadSettings().then(refreshGitReview);
   refreshDynamic();
   setInterval(refreshDynamic, 2500);
 })();
