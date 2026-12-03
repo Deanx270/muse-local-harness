@@ -36,6 +36,8 @@ pub fn router(state: AppState) -> Router {
             post(api_admin_set_approval_mode),
         )
         .route("/api/admin/git-review", get(api_admin_git_review))
+        .route("/api/admin/git-accept", post(api_admin_git_accept))
+        .route("/api/admin/git-commit", post(api_admin_git_commit))
         .route("/api/admin/git-revert", post(api_admin_git_revert))
         .route(
             "/api/admin/secrets/worker-key",
@@ -373,9 +375,15 @@ async fn api_admin_git_review(
                 "path": rel,
                 "status": "??",
                 "tracked": false,
+                "staged": false,
+                "unstaged": true,
                 "diff": "",
             }));
         } else {
+            let x = &xy[..1];
+            let y = &xy[1..2];
+            let staged = x != " " && x != "?";
+            let unstaged = y != " ";
             let mut diff_out = run_git_args(
                 &repo_dir,
                 &["-c", "core.quotePath=false", "diff", "HEAD", "--", &rel],
@@ -393,6 +401,8 @@ async fn api_admin_git_review(
                 "path": rel,
                 "status": xy.trim(),
                 "tracked": true,
+                "staged": staged,
+                "unstaged": unstaged,
                 "diff": diff_str,
             }));
         }
@@ -428,7 +438,10 @@ async fn api_admin_git_revert(
             ));
         }
         let norm = clean.to_string_lossy().replace('\\', "/");
-        let out = run_git_args(&repo_dir, &["checkout", "--", &norm]).await?;
+        let mut out = run_git_args(&repo_dir, &["checkout", "HEAD", "--", &norm]).await?;
+        if !out.status.success() {
+            out = run_git_args(&repo_dir, &["checkout", "--", &norm]).await?;
+        }
         if !out.status.success() {
             return Err(HarnessError::BadRequest(format!(
                 "git checkout -- '{}' failed: {}",
@@ -438,7 +451,10 @@ async fn api_admin_git_revert(
         }
         norm
     } else {
-        let out = run_git_args(&repo_dir, &["checkout", "--", "."]).await?;
+        let mut out = run_git_args(&repo_dir, &["checkout", "HEAD", "--", "."]).await?;
+        if !out.status.success() {
+            out = run_git_args(&repo_dir, &["checkout", "--", "."]).await?;
+        }
         if !out.status.success() {
             return Err(HarnessError::BadRequest(format!(
                 "git checkout -- . failed: {}",
@@ -460,6 +476,107 @@ async fn api_admin_git_revert(
         "status": "ok",
         "root": req.root,
         "reverted": target_label,
+    })))
+}
+
+#[derive(Deserialize)]
+struct GitAcceptRequest {
+    root: String,
+    rel_path: Option<String>,
+}
+
+async fn api_admin_git_accept(
+    State(state): State<AppState>,
+    Json(req): Json<GitAcceptRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    let repo_dir = state.fs_jail().canonical_root(&req.root)?;
+
+    let accepted_label = if let Some(ref rp) = req.rel_path {
+        reject_blackboard_bypass(&cfg.blackboard_dir, rp)?;
+        let clean = FsJail::sanitize_rel_path(rp)?;
+        if clean.as_os_str().is_empty() {
+            return Err(HarnessError::BadRequest(
+                "rel_path must name a file (omit rel_path to accept all changes)".to_string(),
+            ));
+        }
+        let norm = clean.to_string_lossy().replace('\\', "/");
+        let out = run_git_args(&repo_dir, &["add", "--", &norm]).await?;
+        if !out.status.success() {
+            return Err(HarnessError::BadRequest(format!(
+                "git add -- '{}' failed: {}",
+                norm,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        norm
+    } else {
+        let exclude_spec = format!(":(exclude){}", cfg.blackboard_dir);
+        let out = run_git_args(&repo_dir, &["add", "--", ".", &exclude_spec]).await?;
+        if !out.status.success() {
+            return Err(HarnessError::BadRequest(format!(
+                "git add failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        "* (all changes)".to_string()
+    };
+
+    state.audit.log(
+        "admin_git_accept",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "root": req.root, "accepted": accepted_label }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "accepted": accepted_label,
+    })))
+}
+
+#[derive(Deserialize)]
+struct GitCommitRequest {
+    root: String,
+    message: String,
+}
+
+async fn api_admin_git_commit(
+    State(state): State<AppState>,
+    Json(req): Json<GitCommitRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let msg = req.message.trim();
+    if msg.is_empty() {
+        return Err(HarnessError::BadRequest(
+            "commit message must not be empty".to_string(),
+        ));
+    }
+    let repo_dir = state.fs_jail().canonical_root(&req.root)?;
+    let out = run_git_args(&repo_dir, &["commit", "-m", msg]).await?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(HarnessError::BadRequest(format!(
+            "git commit failed: {}",
+            if !err.is_empty() { err } else { stdout }
+        )));
+    }
+    let output_text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+    state.audit.log(
+        "admin_git_commit",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "root": req.root, "message": msg }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "output": output_text,
     })))
 }
 

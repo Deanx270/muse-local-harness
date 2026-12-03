@@ -19,11 +19,13 @@
   .diff-add { color: #116329; background: #dafbe1; display: block; }
   .diff-del { color: #82071e; background: #ffebe9; display: block; }
   .diff-hdr { color: #0550ae; font-weight: 600; display: block; }
+  .diff-ctx { display: block; }
   .pill-bar { display: inline-flex; gap: 4px; border: 1px solid #8886; border-radius: 999px; padding: 3px; background: #1e1e1e10; }
   .pill-btn { background: transparent; color: inherit; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.85rem; }
   .pill-btn.active { background: #0b57d0; color: #fff; }
   .pill-btn.turbo.active { background: #b45309; color: #fff; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; border: 1px solid #8886; }
+  .badge-ok { background: #dafbe1; color: #116329; border-color: #11632966; }
   .hidden { display: none; }
   dialog { max-width: 480px; border-radius: 8px; border: 1px solid #8886; padding: 20px; }
 </style>
@@ -86,8 +88,13 @@
       <select id="rev-root" style="width:auto; min-width:140px; margin-top:0;"></select>
       <span class="badge">Branch: <span id="rev-branch">-</span></span>
       <button type="button" id="rev-refresh-btn" class="secondary">Refresh Changes</button>
+      <button type="button" id="rev-accept-all-btn" class="primary">Accept All (Stage)</button>
       <button type="button" id="rev-revert-all-btn" class="danger">Revert All Tracked</button>
     </div>
+  </div>
+  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px;">
+    <input type="text" id="rev-commit-msg" placeholder="Commit message for accepted (staged) files..." style="flex:1; min-width:220px; margin-top:0;">
+    <button type="button" id="rev-commit-btn" class="primary">Commit Staged</button>
   </div>
   <p id="rev-msg" style="margin:6px 0;"></p>
   <div id="rev-files">Click Refresh Changes or select a root.</div>
@@ -207,6 +214,8 @@
         span.className = 'diff-add';
       } else if (line.startsWith('-')) {
         span.className = 'diff-del';
+      } else {
+        span.className = 'diff-ctx';
       }
       span.textContent = line;
       container.appendChild(span);
@@ -540,6 +549,30 @@
         label.innerHTML = '<code>' + f.status + '</code> <strong>' + f.path + '</strong>';
         hdr.appendChild(label);
 
+        var actions = document.createElement('div');
+        actions.style.display = 'flex';
+        actions.style.gap = '6px';
+        actions.style.alignItems = 'center';
+
+        if (f.staged && !f.unstaged) {
+          var badge = document.createElement('span');
+          badge.className = 'badge badge-ok';
+          badge.textContent = 'Accepted (Staged)';
+          actions.appendChild(badge);
+        } else {
+          var acceptBtn = document.createElement('button');
+          acceptBtn.type = 'button';
+          acceptBtn.className = 'primary';
+          acceptBtn.textContent = 'Accept File';
+          acceptBtn.onclick = function() {
+            api('/api/admin/git-accept', 'POST', { root: root, rel_path: f.path }).then(function() {
+              el('rev-msg').textContent = 'Accepted (staged) ' + f.path;
+              refreshGitReview();
+            }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+          };
+          actions.appendChild(acceptBtn);
+        }
+
         if (f.tracked) {
           var revBtn = document.createElement('button');
           revBtn.type = 'button';
@@ -552,8 +585,9 @@
               refreshGitReview();
             }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
           };
-          hdr.appendChild(revBtn);
+          actions.appendChild(revBtn);
         }
+        hdr.appendChild(actions);
         wrap.appendChild(hdr);
 
         if (f.tracked && f.diff) {
@@ -584,6 +618,27 @@
 
   el('rev-root').addEventListener('change', refreshGitReview);
   el('rev-refresh-btn').addEventListener('click', refreshGitReview);
+  el('rev-accept-all-btn').addEventListener('click', function() {
+    var root = el('rev-root').value;
+    if (!root) return;
+    api('/api/admin/git-accept', 'POST', { root: root, rel_path: null }).then(function() {
+      el('rev-msg').textContent = 'Accepted (staged) all changes in ' + root + '.';
+      refreshGitReview();
+    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+  });
+  el('rev-commit-btn').addEventListener('click', function() {
+    var root = el('rev-root').value;
+    var msg = (el('rev-commit-msg').value || '').trim();
+    if (!root || !msg) {
+      el('rev-msg').textContent = 'Enter a commit message first.';
+      return;
+    }
+    api('/api/admin/git-commit', 'POST', { root: root, message: msg }).then(function(res) {
+      el('rev-commit-msg').value = '';
+      el('rev-msg').textContent = 'Committed: ' + (res.output || msg);
+      refreshGitReview();
+    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+  });
   el('rev-revert-all-btn').addEventListener('click', function() {
     var root = el('rev-root').value;
     if (!root) return;

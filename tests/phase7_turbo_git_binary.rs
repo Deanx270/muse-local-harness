@@ -284,6 +284,16 @@ async fn admin_git_review_and_revert_file_with_crlf_preservation() {
         .current_dir(repo.path())
         .output()
         .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "Test"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
     fs::write(repo.path().join("app.js"), "line1\r\nline2\r\nline3\r\n").unwrap();
     Command::new("git")
         .args(["add", "app.js"])
@@ -324,7 +334,7 @@ async fn admin_git_review_and_revert_file_with_crlf_preservation() {
             .to_string(),
         ))
         .unwrap();
-    let patch_resp = agent_app.oneshot(patch_req).await.unwrap();
+    let patch_resp = agent_app.clone().oneshot(patch_req).await.unwrap();
     assert_eq!(patch_resp.status(), StatusCode::OK);
     let patch_j: Value =
         serde_json::from_slice(&patch_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
@@ -335,7 +345,20 @@ async fn admin_git_review_and_revert_file_with_crlf_preservation() {
         "line1\r\nline2_edited\r\nline3\r\n"
     );
 
-    // GET /api/admin/git-review lists app.js with minimal diff
+    // Accept (stage) app.js -> git-review shows staged: true, unstaged: false
+    let accept_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/git-accept")
+        .header(header::HOST, "127.0.0.1:18791")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "root": "proj", "rel_path": "app.js" }).to_string()))
+        .unwrap();
+    assert_eq!(
+        admin_app.clone().oneshot(accept_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // GET /api/admin/git-review lists app.js with minimal diff and staged flag
     let rev_req = Request::builder()
         .method(Method::GET)
         .uri("/api/admin/git-review?root=proj")
@@ -348,9 +371,11 @@ async fn admin_git_review_and_revert_file_with_crlf_preservation() {
         serde_json::from_slice(&rev_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(rev_j["files"][0]["path"], "app.js");
     assert_eq!(rev_j["files"][0]["tracked"], true);
+    assert_eq!(rev_j["files"][0]["staged"], true);
+    assert_eq!(rev_j["files"][0]["unstaged"], false);
     assert!(rev_j["files"][0]["diff"].as_str().unwrap().contains("+line2_edited"));
 
-    // POST /api/admin/git-revert restores app.js cleanly
+    // POST /api/admin/git-revert restores even staged app.js cleanly back to HEAD
     let revert_req = Request::builder()
         .method(Method::POST)
         .uri("/api/admin/git-revert")
@@ -359,11 +384,70 @@ async fn admin_git_review_and_revert_file_with_crlf_preservation() {
         .body(Body::from(json!({ "root": "proj", "rel_path": "app.js" }).to_string()))
         .unwrap();
     assert_eq!(
-        admin_app.oneshot(revert_req).await.unwrap().status(),
+        admin_app.clone().oneshot(revert_req).await.unwrap().status(),
         StatusCode::OK
     );
     assert_eq!(
         fs::read_to_string(repo.path().join("app.js")).unwrap(),
         "line1\r\nline2\r\nline3\r\n"
     );
+
+    // Patch again -> Accept All -> Commit Staged -> git-review shows clean tree
+    let patch_again = Request::builder()
+        .method(Method::POST)
+        .uri("/api/direct/search_replace")
+        .header(header::HOST, "musebridge.local:18790")
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "root": "proj",
+                "rel_path": "app.js",
+                "old_block": "line2",
+                "new_block": "line2_committed"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        agent_app.oneshot(patch_again).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let accept_all_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/git-accept")
+        .header(header::HOST, "127.0.0.1:18791")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "root": "proj", "rel_path": null }).to_string()))
+        .unwrap();
+    assert_eq!(
+        admin_app.clone().oneshot(accept_all_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let commit_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/git-commit")
+        .header(header::HOST, "127.0.0.1:18791")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "root": "proj", "message": "Apply accepted change" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        admin_app.clone().oneshot(commit_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let clean_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/admin/git-review?root=proj")
+        .header(header::HOST, "127.0.0.1:18791")
+        .body(Body::empty())
+        .unwrap();
+    let clean_resp = admin_app.oneshot(clean_req).await.unwrap();
+    let clean_j: Value =
+        serde_json::from_slice(&clean_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(clean_j["files"].as_array().unwrap().is_empty());
 }
