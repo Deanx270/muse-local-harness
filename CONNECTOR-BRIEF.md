@@ -21,7 +21,7 @@ Use this so Muse's cloud VM calls the local harness REST `/api/*` endpoints dire
 
 ### `/api/*` JSON Endpoints (Tier 1 Primary Worker + Tier 2 Escalation)
 - **Health & Roots:**
-  - `GET /api/health` → `{ execution_mode, read_only, graphify_enabled, roots }`
+  - `GET /api/health` → `{ execution_mode, read_only, graphify_enabled, allow_external_reads_always, external_read_roots_count, roots }`
   - `GET /api/roots` → `{ roots: [...] }`
 - **Read / Explore ($0 Direct Mode):**
   - `POST /api/fs/read` → `{ root, rel_path }`
@@ -33,6 +33,11 @@ Use this so Muse's cloud VM calls the local harness REST `/api/*` endpoints dire
   - `POST /api/direct/search_replace` → `{ root, rel_path, old_block, new_block, task_id? }` (exact unique match; generates unified diff for Admin Approval Queue when in `Strict` mode; returns `{ unified_diff, escalation_recommended, escalation_reason }`)
   - `POST /api/direct/replace_lines` → `{ root, rel_path, start_line, end_line, new_content, task_id? }` (1-indexed inclusive line fallback)
   - `POST /api/direct/run` → `{ root, command, task_id? }` (runs inside Windows Job Object; returns `{ exit_code, timed_out, killed, output, escalation_recommended, escalation_reason }`)
+- **External Reference Access (Strictly Read-Only Outside Project Roots + Copy Into Project):**
+  - **CHAT-FIRST CONSENT RULE:** External folders outside the configured project `roots` (e.g., `E:\Downloads\balls`) are **strictly read-only references** (no external edits or deletes exist, and `%USERPROFILE%\.muse-harness` is always hard-blocked). Before accessing an un-whitelisted external folder when `GET /api/health` shows `allow_external_reads_always: false`, **ask the user in chat first** with the exact path and purpose, letting them know they can choose **Approve Once**, **Always Approve This Folder**, or **Always Approve All External Fetches** in `http://127.0.0.1:18791`. Always pass `"async_approval": true` so un-approved requests return `202 WAITING_APPROVAL` with `approval_id` immediately without timing out, then retry with `"approval_id"` after the user approves.
+  - `POST /api/direct/external/list` → `{ path, reason?, async_approval?, approval_id? }`
+  - `POST /api/direct/external/read` → `{ path, start_line?, end_line?, reason?, async_approval?, approval_id? }`
+  - `POST /api/direct/external/copy` → `{ source_path, dest_root, dest_rel_path, reason?, async_approval?, approval_id? }` (copies text or binary assets up to 10 MB atomically into a writable project root; still blocked when `read_only: true` or targeting `.muse-harness/`)
 - **Tier 2 Escalation Orchestrator & Task Polling:**
   - `POST /api/tasks/escalate` → `{ root, prompt, blocker_summary?, verify_command?, reasoning_effort? ("none"|"low"|"high"|"max"), max_cost_usd?, max_turns? }` (escalates a blocker + Tier 1 failure history + `git diff` to Tier 2)
   - `POST /api/tasks` → `{ root, prompt, verify_command?, reasoning_effort?, max_cost_usd?, max_turns? }`

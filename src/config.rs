@@ -138,6 +138,13 @@ pub struct AppConfig {
     pub read_only: bool,
     pub approval_mode: ApprovalMode,
     pub roots: BTreeMap<String, PathBuf>,
+    /// When true, read-only external reference fetches outside `roots` are auto-approved
+    /// (still hard-blocking `%USERPROFILE%\.muse-harness` and Windows device paths).
+    #[serde(default)]
+    pub allow_external_reads_always: bool,
+    /// Specific folders outside `roots` that are always approved for read-only reference / copy.
+    #[serde(default)]
+    pub external_read_roots: Vec<PathBuf>,
     pub blackboard_dir: String,
     pub command_allowlist: Vec<String>,
     pub command_timeout_secs: u64,
@@ -159,6 +166,8 @@ impl Default for AppConfig {
             read_only: true,
             approval_mode: ApprovalMode::Strict,
             roots: BTreeMap::new(),
+            allow_external_reads_always: false,
+            external_read_roots: Vec::new(),
             blackboard_dir: ".muse-harness".to_string(),
             command_allowlist: vec![
                 "cargo check".to_string(),

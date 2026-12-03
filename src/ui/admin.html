@@ -78,6 +78,9 @@
     </select>
     <label for="cfg-roots">Named Project Roots (one per line: <code>name=C:\path\to\repo</code>)</label>
     <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
+    <label><input type="checkbox" id="cfg-allow-external-always" style="width:auto;"> Always Approve External Reference Fetches (Read-Only Outside Project Roots)</label>
+    <label for="cfg-external-roots">Always-Allowed External Reference Folders (Read-Only, one path per line)</label>
+    <textarea id="cfg-external-roots" rows="3" placeholder="E:\Downloads\balls"></textarea>
     <label for="cfg-tailscale-bind">Optional Tailscale Agent Bind (e.g. <code>100.x.x.x:18790</code>, restart daemon to apply; Admin stays strictly <code>127.0.0.1</code>)</label>
     <input type="text" id="cfg-tailscale-bind" placeholder="Leave blank for loopback/musebridge.local only">
     <label for="cfg-extra-hosts">Optional Extra Agent Hostnames (MagicDNS FQDN, comma/newline separated, e.g. <code>dean.tail37666f.ts.net</code>)</label>
@@ -208,6 +211,8 @@
           return k + '=' + s.roots[k];
         }).join('\n');
       }
+      el('cfg-allow-external-always').checked = Boolean(s.allow_external_reads_always);
+      el('cfg-external-roots').value = (s.external_read_roots || []).join('\n');
       if (s.command_allowlist) {
         el('cfg-allowlist').value = s.command_allowlist.join('\n');
       }
@@ -295,14 +300,36 @@
         noteInput.placeholder = 'Optional decision note...';
         wrap.appendChild(noteInput);
 
-        var approveBtn = document.createElement('button');
-        approveBtn.className = 'primary';
-        approveBtn.textContent = 'Approve';
-        approveBtn.style.marginRight = '8px';
-        approveBtn.style.marginTop = '8px';
-        approveBtn.onclick = function() {
-          api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: true, note: noteInput.value || null }).then(refreshDynamic);
-        };
+        if (item.action.kind === 'external_read') {
+          var makeScopeBtn = function(label, scopeVal) {
+            var b = document.createElement('button');
+            b.className = 'primary';
+            b.textContent = label;
+            b.style.marginRight = '8px';
+            b.style.marginTop = '8px';
+            b.onclick = function() {
+              api('/api/admin/approvals/' + item.id + '/decide', 'POST', {
+                approved: true,
+                scope: scopeVal,
+                note: noteInput.value || null
+              }).then(function() { return loadSettings().then(refreshDynamic); });
+            };
+            return b;
+          };
+          wrap.appendChild(makeScopeBtn('Approve Once', 'once'));
+          wrap.appendChild(makeScopeBtn('Always Approve This Folder', 'always_folder'));
+          wrap.appendChild(makeScopeBtn('Always Approve All External Fetches', 'always_external'));
+        } else {
+          var approveBtn = document.createElement('button');
+          approveBtn.className = 'primary';
+          approveBtn.textContent = 'Approve';
+          approveBtn.style.marginRight = '8px';
+          approveBtn.style.marginTop = '8px';
+          approveBtn.onclick = function() {
+            api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: true, note: noteInput.value || null }).then(refreshDynamic);
+          };
+          wrap.appendChild(approveBtn);
+        }
 
         var rejectBtn = document.createElement('button');
         rejectBtn.className = 'danger';
@@ -312,7 +339,6 @@
           api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: false, note: noteInput.value || null }).then(refreshDynamic);
         };
 
-        wrap.appendChild(approveBtn);
         wrap.appendChild(rejectBtn);
         box.appendChild(wrap);
       });
@@ -341,12 +367,15 @@
     });
     var allowlist = el('cfg-allowlist').value.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
     var extraHosts = (el('cfg-extra-hosts').value || '').split(/[,\n]/).map(function(s) { return s.trim(); }).filter(Boolean);
+    var externalRoots = (el('cfg-external-roots').value || '').split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
     api('/api/admin/settings', 'POST', {
       read_only: el('cfg-read-only').checked,
       approval_mode: el('cfg-approval-mode').value,
       tailscale_bind_addr: el('cfg-tailscale-bind').value,
       extra_agent_hosts: extraHosts,
       roots: roots,
+      allow_external_reads_always: el('cfg-allow-external-always').checked,
+      external_read_roots: externalRoots,
       command_allowlist: allowlist
     }).then(function() {
       el('policy-save-msg').textContent = 'Saved.';

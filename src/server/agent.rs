@@ -20,6 +20,7 @@ use crate::auth::{
 use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor};
 use crate::config::ReasoningEffort;
 use crate::error::HarnessError;
+use crate::fs_jail::{display_clean_path, resolve_external_read_path};
 use crate::graphify::run_graphify_query;
 use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_agent_host;
@@ -80,6 +81,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/direct/replace_lines", post(api_direct_replace_lines))
         .route("/api/direct/run", post(api_direct_run))
         .route("/api/direct/graphify", post(api_direct_graphify))
+        .route("/api/direct/external/list", post(api_direct_external_list))
+        .route("/api/direct/external/read", post(api_direct_external_read))
+        .route("/api/direct/external/copy", post(api_direct_external_copy))
         .route("/api/tasks", get(api_list_tasks).post(api_create_task))
         .route("/api/tasks/escalate", post(api_escalate_task))
         .route("/api/tasks/{id}", get(api_get_task))
@@ -258,6 +262,8 @@ struct HealthResponse {
     execution_mode: &'static str,
     read_only: bool,
     graphify_enabled: bool,
+    allow_external_reads_always: bool,
+    external_read_roots_count: usize,
     roots: Vec<String>,
 }
 
@@ -269,6 +275,8 @@ async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
         execution_mode: state.execution_mode(),
         read_only: cfg.read_only,
         graphify_enabled: cfg.graphify.enabled,
+        allow_external_reads_always: cfg.allow_external_reads_always,
+        external_read_roots_count: cfg.external_read_roots.len(),
         roots: cfg.roots.keys().cloned().collect(),
     })
 }
@@ -657,6 +665,359 @@ async fn api_direct_graphify(
         "exit_code": out.exit_code,
         "output": out.combined_tail(),
     })))
+}
+
+enum ExternalGateResult {
+    Proceed(std::path::PathBuf),
+    PendingApproval(Response),
+}
+
+struct ExternalGateParams<'a> {
+    operation: &'a str,
+    raw_source_path: &'a str,
+    dest_root: Option<&'a str>,
+    dest_rel_path: Option<&'a str>,
+    reason: Option<String>,
+    async_approval: bool,
+    approval_id: Option<&'a str>,
+}
+
+async fn gate_external_access(
+    state: &AppState,
+    params: ExternalGateParams<'_>,
+) -> Result<ExternalGateResult, HarnessError> {
+    let canonical = resolve_external_read_path(params.raw_source_path, &state.home_dir)?;
+    let cfg = state.config_snapshot();
+
+    if let Some(root) = params.dest_root {
+        if cfg.read_only {
+            return Err(HarnessError::ReadOnly);
+        }
+        if !cfg.roots.contains_key(root) {
+            return Err(HarnessError::NotFound(format!("unknown root '{root}'")));
+        }
+    }
+
+    if let Some(aid) = params.approval_id {
+        if state.approvals.consume_approved_external(
+            aid,
+            &canonical,
+            params.dest_root,
+            params.dest_rel_path,
+        )? {
+            return Ok(ExternalGateResult::Proceed(canonical));
+        }
+    }
+
+    let clean_src = display_clean_path(&canonical);
+    let action = ApprovalAction::ExternalRead {
+        operation: params.operation.to_string(),
+        source_path: clean_src.clone(),
+        dest_root: params.dest_root.map(|s| s.to_string()),
+        dest_rel_path: params.dest_rel_path.map(|s| s.to_string()),
+        reason: params.reason,
+    };
+
+    match evaluate_policy(&cfg, &action, None) {
+        PolicyVerdict::AutoApprove => Ok(ExternalGateResult::Proceed(canonical)),
+        PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
+        PolicyVerdict::RequireHumanApproval(policy_reason) => {
+            if params.async_approval {
+                let (item, _notify) = state.approvals.enqueue(action, policy_reason.clone());
+                state.audit.log(
+                    "external_approval_requested",
+                    "agent",
+                    "muse-agent",
+                    "pending",
+                    json!({
+                        "approval_id": item.id,
+                        "operation": params.operation,
+                        "source_path": clean_src,
+                    }),
+                );
+                let resp = (
+                    StatusCode::ACCEPTED,
+                    Json(json!({
+                        "status": "WAITING_APPROVAL",
+                        "approval_id": item.id,
+                        "operation": params.operation,
+                        "source_path": clean_src,
+                        "reason": policy_reason,
+                        "message": "Ask the user in chat to approve this external reference request (Approve Once, Always Approve This Folder, or Always Approve All External Fetches) in the Admin Panel at http://127.0.0.1:18791, then retry with approval_id.",
+                    })),
+                )
+                    .into_response();
+                Ok(ExternalGateResult::PendingApproval(resp))
+            } else {
+                state.gate_action(action, None).await?;
+                Ok(ExternalGateResult::Proceed(canonical))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ExternalListRequest {
+    path: String,
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_external_list(
+    State(state): State<AppState>,
+    Json(req): Json<ExternalListRequest>,
+) -> Result<Response, HarnessError> {
+    let canonical = match gate_external_access(
+        &state,
+        ExternalGateParams {
+            operation: "list",
+            raw_source_path: &req.path,
+            dest_root: None,
+            dest_rel_path: None,
+            reason: req.reason,
+            async_approval: req.async_approval,
+            approval_id: req.approval_id.as_deref(),
+        },
+    )
+    .await?
+    {
+        ExternalGateResult::Proceed(p) => p,
+        ExternalGateResult::PendingApproval(resp) => return Ok(resp),
+    };
+
+    if !canonical.is_dir() {
+        return Err(HarnessError::BadRequest(format!(
+            "'{}' is not a directory",
+            display_clean_path(&canonical)
+        )));
+    }
+
+    let max_entries = state.config_snapshot().limits.max_list_entries;
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let walker = ignore::WalkBuilder::new(&canonical)
+        .hidden(false)
+        .git_ignore(true)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build();
+
+    for dent in walker.flatten() {
+        let p = dent.path();
+        if p == canonical {
+            continue;
+        }
+        if let Ok(rel) = p.strip_prefix(&canonical) {
+            let mut s = rel.to_string_lossy().replace('\\', "/");
+            if p.is_dir() {
+                s.push('/');
+            }
+            if entries.len() >= max_entries {
+                truncated = true;
+                break;
+            }
+            entries.push(s);
+        }
+    }
+    entries.sort();
+
+    let clean_dir = display_clean_path(&canonical);
+    state.audit.log(
+        "external_list",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "path": clean_dir, "count": entries.len(), "truncated": truncated }),
+    );
+
+    Ok(Json(json!({
+        "path": clean_dir,
+        "entries": entries,
+        "truncated": truncated,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ExternalReadRequest {
+    path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_external_read(
+    State(state): State<AppState>,
+    Json(req): Json<ExternalReadRequest>,
+) -> Result<Response, HarnessError> {
+    let canonical = match gate_external_access(
+        &state,
+        ExternalGateParams {
+            operation: "read",
+            raw_source_path: &req.path,
+            dest_root: None,
+            dest_rel_path: None,
+            reason: req.reason,
+            async_approval: req.async_approval,
+            approval_id: req.approval_id.as_deref(),
+        },
+    )
+    .await?
+    {
+        ExternalGateResult::Proceed(p) => p,
+        ExternalGateResult::PendingApproval(resp) => return Ok(resp),
+    };
+
+    let meta = std::fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(HarnessError::BadRequest(format!(
+            "'{}' is not a regular file",
+            display_clean_path(&canonical)
+        )));
+    }
+    let max_read = state.config_snapshot().limits.max_read_bytes;
+    if meta.len() > max_read {
+        return Err(HarnessError::PayloadTooLarge(format!(
+            "external file size {} bytes exceeds max_read_bytes ({max_read} bytes)",
+            meta.len()
+        )));
+    }
+
+    let bytes = std::fs::read(&canonical)?;
+    if bytes.len() as u64 > max_read {
+        return Err(HarnessError::PayloadTooLarge(
+            "external file exceeded max_read_bytes".to_string(),
+        ));
+    }
+
+    let text = String::from_utf8_lossy(&bytes);
+    let clean_path = display_clean_path(&canonical);
+
+    let (content, total_lines) = if req.start_line.is_some() || req.end_line.is_some() {
+        let start = req.start_line.unwrap_or(1);
+        let end = req.end_line.unwrap_or(start + 199);
+        if start == 0 || end < start {
+            return Err(HarnessError::BadRequest(
+                "start_line must be >= 1 and end_line >= start_line".to_string(),
+            ));
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let total = lines.len();
+        let clamped_end = end.min(total);
+        let mut out = String::new();
+        if start <= total {
+            for ln in start..=clamped_end {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&format!("{ln}: {}", lines[ln - 1]));
+            }
+        }
+        (out, total)
+    } else {
+        let total = text.lines().count();
+        (text.into_owned(), total)
+    };
+
+    state.audit.log(
+        "external_read",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "path": clean_path, "bytes": bytes.len() }),
+    );
+
+    Ok(Json(json!({
+        "path": clean_path,
+        "bytes": bytes.len(),
+        "total_lines": total_lines,
+        "content": content,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ExternalCopyRequest {
+    source_path: String,
+    dest_root: String,
+    dest_rel_path: String,
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_external_copy(
+    State(state): State<AppState>,
+    Json(req): Json<ExternalCopyRequest>,
+) -> Result<Response, HarnessError> {
+    let cfg = state.config_snapshot();
+    reject_blackboard_bypass(&cfg.blackboard_dir, &req.dest_rel_path)?;
+
+    let canonical = match gate_external_access(
+        &state,
+        ExternalGateParams {
+            operation: "copy",
+            raw_source_path: &req.source_path,
+            dest_root: Some(&req.dest_root),
+            dest_rel_path: Some(&req.dest_rel_path),
+            reason: req.reason,
+            async_approval: req.async_approval,
+            approval_id: req.approval_id.as_deref(),
+        },
+    )
+    .await?
+    {
+        ExternalGateResult::Proceed(p) => p,
+        ExternalGateResult::PendingApproval(resp) => return Ok(resp),
+    };
+
+    let meta = std::fs::metadata(&canonical)?;
+    if !meta.is_file() {
+        return Err(HarnessError::BadRequest(format!(
+            "'{}' is not a regular file",
+            display_clean_path(&canonical)
+        )));
+    }
+    if meta.len() > cfg.limits.max_write_bytes {
+        return Err(HarnessError::PayloadTooLarge(format!(
+            "source file size {} bytes exceeds max_write_bytes ({} bytes)",
+            meta.len(),
+            cfg.limits.max_write_bytes
+        )));
+    }
+
+    let bytes = std::fs::read(&canonical)?;
+    let jail = state.fs_jail();
+    let current_ro = state.config_snapshot().read_only;
+    jail.atomic_write(&req.dest_root, &req.dest_rel_path, &bytes, current_ro)?;
+
+    let clean_src = display_clean_path(&canonical);
+    state.audit.log(
+        "external_copy",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "source_path": clean_src,
+            "dest_root": req.dest_root,
+            "dest_rel_path": req.dest_rel_path,
+            "bytes": bytes.len(),
+        }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "source_path": clean_src,
+        "dest_root": req.dest_root,
+        "dest_rel_path": req.dest_rel_path,
+        "bytes": bytes.len(),
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]

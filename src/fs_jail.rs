@@ -276,6 +276,67 @@ pub fn display_clean_path(path: &Path) -> String {
     }
 }
 
+/// Resolve an external read-only reference path (e.g. `E:\Downloads\balls`), rejecting NUL bytes,
+/// Windows device paths, reserved device names, and any path inside `harness_home` (`secrets.json`,
+/// `audit.log`, credentials). Returns the canonicalized path.
+pub fn resolve_external_read_path(
+    raw_path: &str,
+    harness_home: &Path,
+) -> Result<PathBuf, HarnessError> {
+    if raw_path.contains('\0') {
+        return Err(HarnessError::PathViolation(
+            "external path contains NUL byte".to_string(),
+        ));
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(HarnessError::BadRequest(
+            "external path must not be empty".to_string(),
+        ));
+    }
+    if trimmed.starts_with(r"\\.\") || trimmed.starts_with(r"\\?\") {
+        return Err(HarnessError::PathViolation(
+            "Windows device namespace paths are forbidden".to_string(),
+        ));
+    }
+
+    for comp in Path::new(trimmed).components() {
+        if let Component::Normal(part) = comp {
+            let s = part.to_string_lossy();
+            if is_reserved_windows_device(&s) {
+                return Err(HarnessError::PathViolation(format!(
+                    "reserved Windows device name '{s}' is forbidden"
+                )));
+            }
+        }
+    }
+
+    let canonical_target = fs::canonicalize(trimmed).map_err(|e| {
+        HarnessError::NotFound(format!("external path not found '{trimmed}': {e}"))
+    })?;
+
+    if harness_home.exists() {
+        if let Ok(canonical_home) = fs::canonicalize(harness_home) {
+            if canonical_target.starts_with(&canonical_home) {
+                return Err(HarnessError::Forbidden(
+                    "access to harness home directory (.muse-harness) is hard-blocked".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(canonical_target)
+}
+
+/// Return true if `canonical_target` is inside any folder in `external_roots`.
+pub fn is_path_in_external_roots(canonical_target: &Path, external_roots: &[PathBuf]) -> bool {
+    external_roots.iter().any(|root| {
+        fs::canonicalize(root)
+            .map(|c| canonical_target.starts_with(&c))
+            .unwrap_or(false)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +452,40 @@ mod tests {
             display_clean_path(Path::new(r"E:\Documents\repo")),
             r"E:\Documents\repo"
         );
+    }
+
+    #[test]
+    fn resolve_external_read_path_blocks_harness_home_and_devices() {
+        let home = TempDir::new().unwrap();
+        let ext = TempDir::new().unwrap();
+        fs::write(home.path().join("secrets.json"), "{}").unwrap();
+        fs::write(ext.path().join("ref.txt"), "reference").unwrap();
+
+        // Harness home is hard-blocked
+        assert!(matches!(
+            resolve_external_read_path(
+                &home.path().join("secrets.json").to_string_lossy(),
+                home.path()
+            ),
+            Err(HarnessError::Forbidden(_))
+        ));
+
+        // Device paths are blocked
+        assert!(matches!(
+            resolve_external_read_path(r"\\.\PhysicalDrive0", home.path()),
+            Err(HarnessError::PathViolation(_))
+        ));
+        assert!(matches!(
+            resolve_external_read_path("CON", home.path()),
+            Err(HarnessError::PathViolation(_))
+        ));
+
+        // Normal external file resolves cleanly and matches external root
+        let resolved = resolve_external_read_path(
+            &ext.path().join("ref.txt").to_string_lossy(),
+            home.path(),
+        )
+        .unwrap();
+        assert!(is_path_in_external_roots(&resolved, &[ext.path().to_path_buf()]));
     }
 }

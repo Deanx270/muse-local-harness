@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
@@ -8,6 +10,7 @@ use tokio::sync::Notify;
 
 use crate::config::{AppConfig, ApprovalMode};
 use crate::error::HarnessError;
+use crate::fs_jail::is_path_in_external_roots;
 use crate::runner::is_command_allowlisted;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +32,13 @@ pub enum ApprovalAction {
         root: String,
         prompt: String,
         mode: String,
+    },
+    ExternalRead {
+        operation: String,
+        source_path: String,
+        dest_root: Option<String>,
+        dest_rel_path: Option<String>,
+        reason: Option<String>,
     },
 }
 
@@ -146,6 +156,44 @@ pub fn evaluate_policy(
                 ApprovalMode::CautiousAutoApprove => PolicyVerdict::AutoApprove,
             }
         }
+        ApprovalAction::ExternalRead {
+            source_path,
+            dest_root,
+            ..
+        } => {
+            if let Some(root) = dest_root {
+                if cfg.read_only {
+                    return PolicyVerdict::HardBlock(
+                        "read_only mode is enabled; copying files into project root is hard-blocked"
+                            .to_string(),
+                    );
+                }
+                if !cfg.roots.contains_key(root) {
+                    return PolicyVerdict::HardBlock(format!(
+                        "destination root '{root}' is not in the whitelisted roots"
+                    ));
+                }
+            }
+
+            let canonical_source =
+                fs::canonicalize(source_path).unwrap_or_else(|_| Path::new(source_path).to_path_buf());
+            let external_allowed = cfg.allow_external_reads_always
+                || is_path_in_external_roots(&canonical_source, &cfg.external_read_roots);
+
+            if external_allowed {
+                if dest_root.is_some() && cfg.approval_mode == ApprovalMode::Strict {
+                    PolicyVerdict::RequireHumanApproval(
+                        "Strict mode requires approval before copying an external reference file into a project root".to_string(),
+                    )
+                } else {
+                    PolicyVerdict::AutoApprove
+                }
+            } else {
+                PolicyVerdict::RequireHumanApproval(
+                    "External reference access outside whitelisted project roots requires human approval".to_string(),
+                )
+            }
+        }
     }
 }
 
@@ -153,6 +201,7 @@ pub fn evaluate_policy(
 pub struct ApprovalQueue {
     items: RwLock<HashMap<String, ApprovalItem>>,
     notifiers: RwLock<HashMap<String, Arc<Notify>>>,
+    consumed_ids: RwLock<HashSet<String>>,
 }
 
 impl ApprovalQueue {
@@ -263,6 +312,63 @@ impl ApprovalQueue {
                 n.notify_waiters();
             }
         }
+    }
+
+    /// Consume a one-time approved `ExternalRead` approval ID after verifying it matches `canonical_source`.
+    pub fn consume_approved_external(
+        &self,
+        id: &str,
+        canonical_source: &Path,
+        dest_root: Option<&str>,
+        dest_rel_path: Option<&str>,
+    ) -> Result<bool, HarnessError> {
+        let item = self
+            .get(id)
+            .ok_or_else(|| HarnessError::NotFound(format!("approval '{id}' not found")))?;
+        if item.status != ApprovalStatus::Approved {
+            return Ok(false);
+        }
+        let ApprovalAction::ExternalRead {
+            source_path,
+            dest_root: approved_dest_root,
+            dest_rel_path: approved_dest_rel_path,
+            ..
+        } = item.action
+        else {
+            return Err(HarnessError::Forbidden(
+                "approval ID does not correspond to an external reference request".to_string(),
+            ));
+        };
+
+        if approved_dest_root.as_deref() != dest_root {
+            return Err(HarnessError::Forbidden(
+                "approval ID destination root does not match request".to_string(),
+            ));
+        }
+
+        if approved_dest_rel_path.as_deref() != dest_rel_path {
+            return Err(HarnessError::Forbidden(
+                "approval ID destination path does not match request".to_string(),
+            ));
+        }
+
+        let approved_canonical = fs::canonicalize(&source_path)
+            .unwrap_or_else(|_| Path::new(&source_path).to_path_buf());
+        if canonical_source != approved_canonical && !canonical_source.starts_with(&approved_canonical)
+        {
+            return Err(HarnessError::Forbidden(
+                "approval ID path does not cover the requested external path".to_string(),
+            ));
+        }
+
+        let mut consumed = self.consumed_ids.write().expect("consumed_ids lock poisoned");
+        if consumed.contains(id) {
+            return Err(HarnessError::Forbidden(
+                "one-time approval ID has already been used".to_string(),
+            ));
+        }
+        consumed.insert(id.to_string());
+        Ok(true)
     }
 }
 

@@ -81,6 +81,8 @@ async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Val
         "extra_agent_hosts": cfg.extra_agent_hosts,
         "admin_url": format!("http://127.0.0.1:{}", cfg.admin_port),
         "roots": cfg.roots,
+        "allow_external_reads_always": cfg.allow_external_reads_always,
+        "external_read_roots": cfg.external_read_roots,
         "command_allowlist": cfg.command_allowlist,
         "graphify_enabled": cfg.graphify.enabled,
         "graphify_on_path": is_graphify_on_path(),
@@ -115,6 +117,8 @@ struct UpdateSettingsRequest {
     tailscale_bind_addr: Option<String>,
     extra_agent_hosts: Option<Vec<String>>,
     roots: Option<BTreeMap<String, PathBuf>>,
+    allow_external_reads_always: Option<bool>,
+    external_read_roots: Option<Vec<PathBuf>>,
     command_allowlist: Option<Vec<String>>,
     graphify_enabled: Option<bool>,
     worker: Option<WorkerSettingsPatch>,
@@ -151,6 +155,15 @@ async fn api_admin_update_settings(
         }
         if let Some(roots) = req.roots {
             candidate.roots = roots;
+        }
+        if let Some(ext_always) = req.allow_external_reads_always {
+            candidate.allow_external_reads_always = ext_always;
+        }
+        if let Some(ext_roots) = req.external_read_roots {
+            candidate.external_read_roots = ext_roots
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
         }
         if let Some(allowlist) = req.command_allowlist {
             candidate.command_allowlist = allowlist;
@@ -243,6 +256,8 @@ async fn api_admin_approvals(State(state): State<AppState>) -> Json<serde_json::
 struct DecideRequest {
     approved: bool,
     note: Option<String>,
+    /// Optional external approval scope: "once" (default), "always_folder", or "always_external".
+    scope: Option<String>,
 }
 
 async fn api_admin_decide(
@@ -251,12 +266,49 @@ async fn api_admin_decide(
     Json(req): Json<DecideRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
     let item = state.approvals.decide(&id, req.approved, req.note.clone())?;
+    let scope_applied = req.scope.as_deref().unwrap_or("once");
+
+    if req.approved {
+        if let crate::approval::ApprovalAction::ExternalRead { ref source_path, .. } = item.action {
+            match scope_applied {
+                "always_folder" => {
+                    let p = std::path::Path::new(source_path);
+                    let folder = if p.is_dir() {
+                        p.to_path_buf()
+                    } else {
+                        p.parent().map(|par| par.to_path_buf()).unwrap_or_else(|| p.to_path_buf())
+                    };
+                    let clean_folder = PathBuf::from(display_clean_path(&folder));
+                    let mut cfg = state.config.write().expect("config rwlock poisoned");
+                    let mut candidate = cfg.clone();
+                    if !candidate
+                        .external_read_roots
+                        .iter()
+                        .any(|r| r == &clean_folder)
+                    {
+                        candidate.external_read_roots.push(clean_folder);
+                        candidate.save(&state.config_path)?;
+                        *cfg = candidate;
+                    }
+                }
+                "always_external" => {
+                    let mut cfg = state.config.write().expect("config rwlock poisoned");
+                    let mut candidate = cfg.clone();
+                    candidate.allow_external_reads_always = true;
+                    candidate.save(&state.config_path)?;
+                    *cfg = candidate;
+                }
+                _ => {}
+            }
+        }
+    }
+
     state.audit.log(
         "approval_decision",
         "admin",
         "human-operator",
         if req.approved { "approved" } else { "rejected" },
-        json!({ "approval_id": id, "note": req.note }),
+        json!({ "approval_id": id, "scope": scope_applied, "note": req.note }),
     );
     Ok(Json(json!({ "approval": item })))
 }
