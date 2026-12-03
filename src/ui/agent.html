@@ -73,10 +73,10 @@
 </section>
 
 <section id="delegate-section" data-testid="delegate-section">
-  <h2>2. Delegate Task</h2>
+  <h2>2. Escalate to Tier 2 Orchestrator (DeepSeek / Manual Handoff)</h2>
   <form id="delegate-form" data-testid="delegate-form">
-    <label for="task-prompt">Task Prompt</label>
-    <textarea id="task-prompt" data-testid="task-prompt" rows="4" required placeholder="Describe the scoped coding task and acceptance criteria..."></textarea>
+    <label for="task-prompt">Task or Blocker Description</label>
+    <textarea id="task-prompt" data-testid="task-prompt" rows="4" required placeholder="Describe the task or blocker to escalate to Tier 2 (DeepSeek / Manual Handoff)..."></textarea>
     <div class="row">
       <div class="col">
         <label for="task-verify">Verification Command (optional)</label>
@@ -101,6 +101,7 @@
       </div>
     </div>
     <button type="submit" id="delegate-submit" data-testid="delegate-submit">Submit Delegated Task</button>
+    <button type="button" id="escalate-btn" data-testid="escalate-btn">Escalate Tier 1 Blocker to Tier 2</button>
     <button type="button" id="refresh-tasks-btn" data-testid="refresh-tasks-btn">Refresh Task Status</button>
   </form>
 
@@ -117,7 +118,7 @@
 </section>
 
 <section id="direct-section" data-testid="direct-section">
-  <h2>3. Direct Mode (Zero-API-Cost Quick Tools)</h2>
+  <h2>3. Direct Mode (Tier 1 Muse Primary Worker Tools — $0 API Cost)</h2>
 
   <h3>List Files</h3>
   <label for="list-rel-path">Relative Directory</label>
@@ -156,6 +157,42 @@
   </div>
   <button type="button" id="read-btn" data-testid="read-btn">Read Lines</button>
   <pre id="read-out" data-testid="read-out"></pre>
+
+  <h3>Direct Patch — Search &amp; Replace (Approval-Gated)</h3>
+  <label for="sr-path">Relative File Path</label>
+  <input type="text" id="sr-path" data-testid="sr-path" placeholder="e.g. src/main.rs">
+  <div class="row">
+    <div class="col">
+      <label for="sr-old">Old Block (exact unique match)</label>
+      <textarea id="sr-old" data-testid="sr-old" rows="3"></textarea>
+    </div>
+    <div class="col">
+      <label for="sr-new">New Block</label>
+      <textarea id="sr-new" data-testid="sr-new" rows="3"></textarea>
+    </div>
+  </div>
+  <button type="button" id="sr-btn" data-testid="sr-btn">Apply Search &amp; Replace</button>
+  <pre id="sr-out" data-testid="sr-out"></pre>
+
+  <h3>Direct Patch — Replace Lines (Approval-Gated Fallback)</h3>
+  <div class="row">
+    <div class="col">
+      <label for="rl-path">Relative File Path</label>
+      <input type="text" id="rl-path" data-testid="rl-path" placeholder="e.g. src/main.rs">
+    </div>
+    <div class="col">
+      <label for="rl-start">Start Line</label>
+      <input type="number" id="rl-start" data-testid="rl-start" min="1" value="1">
+    </div>
+    <div class="col">
+      <label for="rl-end">End Line</label>
+      <input type="number" id="rl-end" data-testid="rl-end" min="1" value="1">
+    </div>
+  </div>
+  <label for="rl-new">New Content</label>
+  <textarea id="rl-new" data-testid="rl-new" rows="3"></textarea>
+  <button type="button" id="rl-btn" data-testid="rl-btn">Apply Replace Lines</button>
+  <pre id="rl-out" data-testid="rl-out"></pre>
 
   <h3>Run Verification / Allowlisted Command</h3>
   <label for="run-cmd">Command</label>
@@ -317,6 +354,52 @@
     }).catch(function(err) {
       el('task-summary').textContent = 'Error: ' + err.message;
     });
+  });
+
+  el('escalate-btn').addEventListener('click', function() {
+    var body = {
+      root: currentRoot(),
+      prompt: el('task-prompt').value,
+      verify_command: el('task-verify').value || null,
+      reasoning_effort: el('task-effort').value,
+      max_cost_usd: parseFloat(el('task-budget').value || '0.25'),
+      max_turns: parseInt(el('task-turns').value || '25', 10)
+    };
+    api('/api/tasks/escalate', 'POST', body).then(function(res) {
+      return loadTasks().then(function() {
+        if (res.task && res.task.id) {
+          el('task-select').value = res.task.id;
+          renderSelectedTask();
+        }
+      });
+    }).catch(function(err) {
+      el('task-summary').textContent = 'Error: ' + err.message;
+    });
+  });
+
+  el('sr-btn').addEventListener('click', function() {
+    el('sr-out').textContent = 'Applying patch (may wait for Human Admin approval)...';
+    api('/api/direct/search_replace', 'POST', {
+      root: currentRoot(),
+      rel_path: el('sr-path').value,
+      old_block: el('sr-old').value,
+      new_block: el('sr-new').value
+    }).then(function(res) {
+      el('sr-out').textContent = (res.escalation_recommended ? ('[ESCALATION RECOMMENDED] ' + res.escalation_reason + '\n') : '') + (res.unified_diff || 'Applied.');
+    }).catch(function(err) { el('sr-out').textContent = 'Error: ' + err.message; });
+  });
+
+  el('rl-btn').addEventListener('click', function() {
+    el('rl-out').textContent = 'Replacing lines (may wait for Human Admin approval)...';
+    api('/api/direct/replace_lines', 'POST', {
+      root: currentRoot(),
+      rel_path: el('rl-path').value,
+      start_line: parseInt(el('rl-start').value || '1', 10),
+      end_line: parseInt(el('rl-end').value || '1', 10),
+      new_content: el('rl-new').value
+    }).then(function(res) {
+      el('rl-out').textContent = (res.escalation_recommended ? ('[ESCALATION RECOMMENDED] ' + res.escalation_reason + '\n') : '') + (res.unified_diff || 'Applied.');
+    }).catch(function(err) { el('rl-out').textContent = 'Error: ' + err.message; });
   });
 
   el('list-btn').addEventListener('click', function() {

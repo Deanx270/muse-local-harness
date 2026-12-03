@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 
-use crate::approval::{evaluate_policy, ApprovalAction, ApprovalStatus, PolicyVerdict};
+use crate::approval::{
+    build_unified_diff, evaluate_policy, ApprovalAction, ApprovalStatus, PolicyVerdict,
+};
 use crate::auth::{
     build_agent_session_cookie, build_clear_session_cookie, extract_bearer_token,
     extract_session_cookie,
@@ -19,12 +21,17 @@ use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor}
 use crate::config::ReasoningEffort;
 use crate::error::HarnessError;
 use crate::graphify::run_graphify_query;
-use crate::runner::run_command_in_dir;
+use crate::runner::{capture_git_diff, run_command_in_dir};
 use crate::server::host_guard::require_agent_host;
 use crate::state::AppState;
-use crate::tasks::{compile_worker_brief, TaskRecord, TaskStatus};
+use crate::tasks::{
+    compile_orchestrator_brief, compile_worker_brief, TaskRecord, TaskStatus,
+};
 use crate::tools_direct::{list_files, read_lines, search_code};
 use crate::worker::spawn_api_worker;
+use crate::worker::tools::{
+    apply_replace_lines, apply_unique_search_replace, reject_blackboard_bypass,
+};
 
 const AGENT_HTML: &str = include_str!("../ui/agent.html");
 
@@ -69,9 +76,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/direct/list", post(api_direct_list))
         .route("/api/direct/search", post(api_direct_search))
         .route("/api/direct/read-lines", post(api_direct_read_lines))
+        .route("/api/direct/search_replace", post(api_direct_search_replace))
+        .route("/api/direct/replace_lines", post(api_direct_replace_lines))
         .route("/api/direct/run", post(api_direct_run))
         .route("/api/direct/graphify", post(api_direct_graphify))
         .route("/api/tasks", get(api_list_tasks).post(api_create_task))
+        .route("/api/tasks/escalate", post(api_escalate_task))
         .route("/api/tasks/{id}", get(api_get_task))
         .route("/api/blackboard/read", post(api_blackboard_read))
         .route("/api/blackboard/write", post(api_blackboard_write))
@@ -383,9 +393,156 @@ async fn api_direct_read_lines(
 }
 
 #[derive(Deserialize)]
+struct DirectSearchReplaceRequest {
+    root: String,
+    #[serde(alias = "path")]
+    rel_path: String,
+    old_block: String,
+    new_block: String,
+    task_id: Option<String>,
+}
+
+async fn api_direct_search_replace(
+    State(state): State<AppState>,
+    Json(req): Json<DirectSearchReplaceRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    if cfg.read_only {
+        return Err(HarnessError::ReadOnly);
+    }
+    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
+
+    let jail = state.fs_jail();
+    let old_bytes = jail.read_file_bounded(&req.root, &req.rel_path)?;
+    let old_text = String::from_utf8(old_bytes)
+        .map_err(|_| HarnessError::BadRequest(format!("'{}' is not valid UTF-8", req.rel_path)))?;
+    let new_text = apply_unique_search_replace(&old_text, &req.old_block, &req.new_block)?;
+    let diff = build_unified_diff(&req.rel_path, &old_text, &new_text);
+
+    let action = ApprovalAction::FilePatch {
+        root: req.root.clone(),
+        rel_path: req.rel_path.clone(),
+        new_content: new_text.clone(),
+        unified_diff: diff.clone(),
+    };
+    state.gate_action(action, None).await?;
+
+    jail.atomic_write(
+        &req.root,
+        &req.rel_path,
+        new_text.as_bytes(),
+        state.config_snapshot().read_only,
+    )?;
+
+    let escalation_reason = record_direct_patch_strike(&state, &req.root, &req.rel_path, req.task_id.as_deref());
+    state.audit.log(
+        "direct_search_replace",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "root": req.root, "rel_path": req.rel_path, "escalation_recommended": escalation_reason.is_some() }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "rel_path": req.rel_path,
+        "unified_diff": diff,
+        "escalation_recommended": escalation_reason.is_some(),
+        "escalation_reason": escalation_reason,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DirectReplaceLinesRequest {
+    root: String,
+    #[serde(alias = "path")]
+    rel_path: String,
+    start_line: usize,
+    end_line: usize,
+    new_content: String,
+    task_id: Option<String>,
+}
+
+async fn api_direct_replace_lines(
+    State(state): State<AppState>,
+    Json(req): Json<DirectReplaceLinesRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    if cfg.read_only {
+        return Err(HarnessError::ReadOnly);
+    }
+    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
+
+    let jail = state.fs_jail();
+    let old_bytes = jail.read_file_bounded(&req.root, &req.rel_path)?;
+    let old_text = String::from_utf8(old_bytes)
+        .map_err(|_| HarnessError::BadRequest(format!("'{}' is not valid UTF-8", req.rel_path)))?;
+    let new_text = apply_replace_lines(&old_text, req.start_line, req.end_line, &req.new_content)?;
+    let diff = build_unified_diff(&req.rel_path, &old_text, &new_text);
+
+    let action = ApprovalAction::FilePatch {
+        root: req.root.clone(),
+        rel_path: req.rel_path.clone(),
+        new_content: new_text.clone(),
+        unified_diff: diff.clone(),
+    };
+    state.gate_action(action, None).await?;
+
+    jail.atomic_write(
+        &req.root,
+        &req.rel_path,
+        new_text.as_bytes(),
+        state.config_snapshot().read_only,
+    )?;
+
+    let escalation_reason = record_direct_patch_strike(&state, &req.root, &req.rel_path, req.task_id.as_deref());
+    state.audit.log(
+        "direct_replace_lines",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "root": req.root,
+            "rel_path": req.rel_path,
+            "start_line": req.start_line,
+            "end_line": req.end_line,
+            "escalation_recommended": escalation_reason.is_some(),
+        }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "rel_path": req.rel_path,
+        "unified_diff": diff,
+        "escalation_recommended": escalation_reason.is_some(),
+        "escalation_reason": escalation_reason,
+    })))
+}
+
+fn record_direct_patch_strike(
+    state: &AppState,
+    root: &str,
+    rel_path: &str,
+    task_id: Option<&str>,
+) -> Option<String> {
+    let reason = state.tasks.record_tier1_patch(root, rel_path);
+    if let Some(tid) = task_id {
+        let norm = rel_path.replace('\\', "/");
+        let _ = state.tasks.update(tid, |rec| {
+            let count = rec.file_patch_counts.entry(norm).or_insert(0);
+            *count += 1;
+        });
+    }
+    reason
+}
+
+#[derive(Deserialize)]
 struct DirectRunRequest {
     root: String,
     command: String,
+    task_id: Option<String>,
 }
 
 async fn api_direct_run(
@@ -411,17 +568,45 @@ async fn api_direct_run(
     )
     .await?;
 
+    let combined = output.combined_tail();
+    let succeeded = output.succeeded();
+    let escalation_reason =
+        state
+            .tasks
+            .record_tier1_verify(&req.root, &req.command, succeeded, &combined);
+    if let Some(ref tid) = req.task_id {
+        let cmd_str = req.command.clone();
+        let combined_clone = combined.clone();
+        let _ = state.tasks.update(tid, |rec| {
+            if succeeded {
+                rec.consecutive_failures = 0;
+                rec.last_failed_command = None;
+                rec.file_patch_counts.clear();
+            } else {
+                if rec.last_failed_command.as_deref() == Some(cmd_str.as_str()) {
+                    rec.consecutive_failures += 1;
+                } else {
+                    rec.last_failed_command = Some(cmd_str.clone());
+                    rec.consecutive_failures = 1;
+                }
+                rec.recent_failures
+                    .push(format!("$ {cmd_str}\n{combined_clone}"));
+            }
+        });
+    }
+
     state.audit.log(
         "direct_run",
         "agent",
         "muse-agent",
-        if output.succeeded() { "ok" } else { "failed" },
+        if succeeded { "ok" } else { "failed" },
         json!({
             "root": req.root,
             "command": req.command,
             "exit_code": output.exit_code,
             "timed_out": output.timed_out,
-            "killed": output.killed
+            "killed": output.killed,
+            "escalation_recommended": escalation_reason.is_some(),
         }),
     );
 
@@ -429,7 +614,9 @@ async fn api_direct_run(
         "exit_code": output.exit_code,
         "timed_out": output.timed_out,
         "killed": output.killed,
-        "output": output.combined_tail(),
+        "output": combined,
+        "escalation_recommended": escalation_reason.is_some(),
+        "escalation_reason": escalation_reason,
     })))
 }
 
@@ -615,9 +802,11 @@ async fn api_create_task(
         max_turns,
         max_cost_usd: max_cost,
         mode: mode.clone(),
+        tier: 2,
         status: initial_status,
         pending_approval_id,
-        worker_brief_md: brief,
+        worker_brief_md: brief.clone(),
+        orchestrator_brief_md: brief,
         human_notes: None,
         summary: None,
         git_diff: None,
@@ -645,6 +834,211 @@ async fn api_create_task(
     }
     state.audit.log(
         "task_created",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "task_id": task_id, "root": req.root, "mode": mode, "tier": 2, "status": record.status }),
+    );
+
+    Ok(Json(json!({ "task": record })))
+}
+
+#[derive(Deserialize)]
+struct EscalateTaskRequest {
+    root: String,
+    prompt: String,
+    blocker_summary: Option<String>,
+    verify_command: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+    max_cost_usd: Option<f64>,
+    max_turns: Option<u32>,
+}
+
+/// Escalate a blocker from Tier 1 (Muse) to Tier 2 Escalation Orchestrator (Mode A: ORCHESTRATOR_BRIEF.md
+/// for manual handoff, or Mode B: DeepSeek API Escalation Orchestrator).
+async fn api_escalate_task(
+    State(state): State<AppState>,
+    Json(req): Json<EscalateTaskRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    if req.prompt.trim().is_empty() {
+        return Err(HarnessError::BadRequest(
+            "escalation prompt must not be empty".to_string(),
+        ));
+    }
+    let cfg = state.config_snapshot();
+    let jail = state.fs_jail();
+    let repo_dir = jail.canonical_root(&req.root)?;
+
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let mode = state.execution_mode().to_string();
+    let effort = req.reasoning_effort.unwrap_or(cfg.worker.reasoning_effort);
+    let max_cost = req.max_cost_usd.unwrap_or(cfg.worker.max_cost_usd);
+    let max_turns = req.max_turns.unwrap_or(cfg.worker.max_turns);
+
+    let tier1_snapshot = state.tasks.snapshot_tier1(&req.root);
+    let mut recent_failures = tier1_snapshot.recent_failures.clone();
+    if let Some(ref blocker) = req.blocker_summary {
+        if !blocker.trim().is_empty() {
+            recent_failures.push(format!("Tier 1 blocker report: {}", blocker.trim()));
+        }
+    }
+    if recent_failures.is_empty() {
+        recent_failures.push("Muse explicitly escalated this task to Tier 2 Orchestrator.".to_string());
+    }
+
+    let current_diff = capture_git_diff(
+        &repo_dir,
+        &cfg.blackboard_dir,
+        cfg.limits.max_output_tail_lines,
+    )
+    .await;
+
+    let orch_brief = compile_orchestrator_brief(
+        &task_id,
+        &req.root,
+        &repo_dir,
+        &cfg.blackboard_dir,
+        &req.prompt,
+        req.blocker_summary.as_deref(),
+        req.verify_command.as_deref(),
+        &recent_failures,
+        &current_diff,
+        cfg.graphify.enabled,
+    );
+
+    let action = ApprovalAction::LaunchWorker {
+        task_id: task_id.clone(),
+        root: req.root.clone(),
+        prompt: format!("[Tier 2 Escalation] {}", req.prompt),
+        mode: mode.clone(),
+    };
+
+    let verdict = evaluate_policy(&cfg, &action, Some(max_cost));
+    let mut pending_approval_id = None;
+    let initial_status = match verdict {
+        PolicyVerdict::HardBlock(reason) => return Err(HarnessError::Forbidden(reason)),
+        PolicyVerdict::RequireHumanApproval(reason) => {
+            let (item, notify) = state.approvals.enqueue(action, reason);
+            pending_approval_id = Some(item.id.clone());
+
+            let state_bg = state.clone();
+            let task_id_bg = task_id.clone();
+            let item_id_bg = item.id.clone();
+            let brief_bg = orch_brief.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Some(curr) = state_bg.approvals.get(&item_id_bg) {
+                        match curr.status {
+                            ApprovalStatus::Approved => {
+                                if let Some(t) = state_bg.tasks.get(&task_id_bg) {
+                                    if t.mode == "API_WORKER" {
+                                        let _ = state_bg.tasks.update(&task_id_bg, |rec| {
+                                            rec.status = TaskStatus::Running;
+                                            rec.pending_approval_id = None;
+                                        });
+                                        spawn_api_worker(state_bg.clone(), task_id_bg.clone());
+                                    } else {
+                                        let cfg_bg = state_bg.config_snapshot();
+                                        let jail_bg = state_bg.fs_jail();
+                                        if !cfg_bg.read_only {
+                                            let rel = format!(
+                                                "{}/ORCHESTRATOR_BRIEF.md",
+                                                cfg_bg.blackboard_dir
+                                            );
+                                            let _ = jail_bg.atomic_write(
+                                                &t.root,
+                                                &rel,
+                                                brief_bg.as_bytes(),
+                                                cfg_bg.read_only,
+                                            );
+                                        }
+                                        let _ = state_bg.tasks.update(&task_id_bg, |rec| {
+                                            rec.status = TaskStatus::WaitingManualHandoff;
+                                            rec.orchestrator_brief_md = Some(brief_bg.clone());
+                                            rec.worker_brief_md = Some(brief_bg.clone());
+                                            rec.pending_approval_id = None;
+                                        });
+                                    }
+                                }
+                                break;
+                            }
+                            ApprovalStatus::Rejected => {
+                                let note = curr
+                                    .decision_note
+                                    .unwrap_or_else(|| "Rejected by human admin".to_string());
+                                let _ = state_bg.tasks.update(&task_id_bg, |rec| {
+                                    rec.status = TaskStatus::Failed;
+                                    rec.summary = Some(format!("Approval rejected: {note}"));
+                                    rec.pending_approval_id = None;
+                                });
+                                break;
+                            }
+                            ApprovalStatus::Pending => {}
+                        }
+                    }
+                    notify.notified().await;
+                }
+            });
+
+            TaskStatus::WaitingApproval
+        }
+        PolicyVerdict::AutoApprove => {
+            if mode == "MANUAL_HANDOFF" {
+                if !cfg.read_only {
+                    let rel = format!("{}/ORCHESTRATOR_BRIEF.md", cfg.blackboard_dir);
+                    let _ = jail.atomic_write(&req.root, &rel, orch_brief.as_bytes(), cfg.read_only);
+                }
+                TaskStatus::WaitingManualHandoff
+            } else {
+                TaskStatus::Running
+            }
+        }
+    };
+
+    let now = Utc::now();
+    let record = TaskRecord {
+        id: task_id.clone(),
+        root: req.root.clone(),
+        prompt: req.prompt.clone(),
+        verify_command: req.verify_command,
+        reasoning_effort: effort,
+        max_turns,
+        max_cost_usd: max_cost,
+        mode: mode.clone(),
+        tier: 2,
+        status: initial_status,
+        pending_approval_id,
+        worker_brief_md: Some(orch_brief.clone()),
+        orchestrator_brief_md: Some(orch_brief),
+        human_notes: None,
+        summary: None,
+        git_diff: Some(current_diff),
+        verify_output: None,
+        clarification_question: None,
+        cost_usd: 0.0,
+        turns_used: 0,
+        prompt_tokens: 0,
+        cache_hit_tokens: 0,
+        cache_miss_tokens: 0,
+        completion_tokens: 0,
+        consecutive_failures: tier1_snapshot.consecutive_failures,
+        last_failed_command: tier1_snapshot.last_failed_command,
+        recent_failures,
+        file_patch_counts: tier1_snapshot.file_patch_counts,
+        escalation_path: None,
+        escalation_content: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    state.tasks.insert(record.clone());
+    state.tasks.clear_tier1(&req.root);
+    if record.status == TaskStatus::Running && record.mode == "API_WORKER" {
+        spawn_api_worker(state.clone(), task_id.clone());
+    }
+
+    state.audit.log(
+        "tier2_escalation_created",
         "agent",
         "muse-agent",
         "ok",

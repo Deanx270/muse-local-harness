@@ -59,13 +59,23 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
     let include_graphify = cfg.graphify.enabled && is_graphify_on_path();
     let tool_schemas = build_tool_schemas(include_graphify);
 
-    let mut initial_user = format!(
-        "Repository Root: {}\nTask Prompt:\n{}",
-        task.root, task.prompt
-    );
-    if let Some(ref vc) = task.verify_command {
-        if !vc.trim().is_empty() {
-            initial_user.push_str(&format!("\nVerification Command: {vc}"));
+    let mut initial_user = if let Some(ref orch_brief) = task.orchestrator_brief_md {
+        format!(
+            "ROLE: You are the Tier 2 Escalation Orchestrator.\n\
+             Tier 1 (Muse AI) hit a hurdle and escalated this task to you.\n\
+             Diagnose the blocker, inspect the existing git diff and failure logs, \
+             and either update WORKER_NOTES.md / HANDOFF.md with a recovery plan for Muse \
+             or apply a targeted unblock fix and run verification.\n\n\
+             {orch_brief}"
+        )
+    } else {
+        format!("Repository Root: {}\nTask Prompt:\n{}", task.root, task.prompt)
+    };
+    if task.orchestrator_brief_md.is_none() {
+        if let Some(ref vc) = task.verify_command {
+            if !vc.trim().is_empty() {
+                initial_user.push_str(&format!("\nVerification Command: {vc}"));
+            }
         }
     }
 
@@ -374,22 +384,39 @@ pub async fn run_api_worker(state: AppState, task_id: String) {
     });
 
     if let Ok(curr) = updated {
-        if let Some(trigger_reason) = should_escalate_3_strike(&curr) {
+        let escalation_trigger = should_escalate_3_strike(&curr).or_else(|| {
+            // If this task was escalated from Tier 1 to Tier 2 Orchestrator (DeepSeek) and Tier 2
+            // ALSO failed to resolve/verify it, immediately escalate to Tier 3 Frontier.
+            if curr.orchestrator_brief_md.is_some()
+                && curr.tier == 2
+                && curr.status == TaskStatus::Failed
+                && !curr.recent_failures.is_empty()
+            {
+                Some(
+                    "Tier 2 Escalation Orchestrator (DeepSeek) failed to resolve the escalated Tier 1 blocker."
+                        .to_string(),
+                )
+            } else {
+                None
+            }
+        });
+        if let Some(trigger_reason) = escalation_trigger {
             if let Ok((esc_path, esc_md)) =
                 generate_escalation_brief(&jail, &cfg, &curr, &repo_dir, &trigger_reason, &diff)
             {
                 let _ = state.tasks.update(&task_id, |rec| {
+                    rec.tier = 3;
                     rec.status = TaskStatus::Escalated3Strike;
                     rec.escalation_path = Some(esc_path.clone());
                     rec.escalation_content = Some(esc_md.clone());
-                    rec.summary = Some(format!("ESCALATED (3-Strike): {trigger_reason}"));
+                    rec.summary = Some(format!("ESCALATED (Tier 3): {trigger_reason}"));
                 });
                 state.audit.log(
                     "three_strike_escalation",
                     "worker",
                     "system",
                     "escalated",
-                    json!({ "task_id": task_id, "reason": trigger_reason, "escalation_path": esc_path }),
+                    json!({ "task_id": task_id, "tier": 3, "reason": trigger_reason, "escalation_path": esc_path }),
                 );
             }
         }

@@ -393,7 +393,7 @@ pub async fn execute_worker_tool(
     }
 }
 
-fn reject_blackboard_bypass(blackboard_dir: &str, rel_path: &str) -> Result<(), HarnessError> {
+pub fn reject_blackboard_bypass(blackboard_dir: &str, rel_path: &str) -> Result<(), HarnessError> {
     let norm = rel_path.replace('\\', "/");
     let prefix = format!("{blackboard_dir}/");
     if norm.starts_with(&prefix) || norm == blackboard_dir {

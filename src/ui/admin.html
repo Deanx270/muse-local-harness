@@ -40,7 +40,7 @@
 <div id="dns-warning-banner" class="banner-warn hidden"></div>
 
 <section class="card" id="manual-handoff-section">
-  <h2>Manual Handoff Inbox ($0 Mode A)</h2>
+  <h2>Tier 2 Escalation / Manual Handoff Inbox ($0 Mode A)</h2>
   <div id="handoff-empty">No task currently waiting for manual handoff.</div>
   <div id="handoff-active" class="hidden">
     <p><strong>Task ID:</strong> <span id="mh-task-id"></span> | <strong>Root:</strong> <span id="mh-root"></span></p>
@@ -54,7 +54,7 @@
 </section>
 
 <section class="card" id="escalation-section" class="hidden">
-  <h2>3-Strike Escalation Brief</h2>
+  <h2>Tier 3 Frontier Escalation Brief (3-Strike / Unresolved)</h2>
   <div id="escalation-empty">No escalated tasks.</div>
   <div id="escalation-active" class="hidden">
     <button type="button" id="esc-copy-btn" class="primary">Copy ESCALATION.md</button>
@@ -236,7 +236,7 @@
         el('handoff-active').classList.remove('hidden');
         el('mh-task-id').textContent = waiting.id;
         el('mh-root').textContent = waiting.root;
-        latestBrief = waiting.worker_brief_md || '';
+        latestBrief = waiting.orchestrator_brief_md || waiting.worker_brief_md || '';
         el('mh-brief').textContent = latestBrief;
       } else {
         el('handoff-empty').classList.remove('hidden');

@@ -361,6 +361,7 @@ async fn api_admin_complete_manual(
         let (esc_path, esc_md) =
             generate_escalation_brief(&jail, &cfg, &updated, &repo_dir, &trigger_reason, &diff)?;
         let frozen = state.tasks.update(&id, |rec| {
+            rec.tier = 3;
             rec.status = TaskStatus::Escalated3Strike;
             rec.escalation_path = Some(esc_path.clone());
             rec.escalation_content = Some(esc_md.clone());
@@ -371,7 +372,7 @@ async fn api_admin_complete_manual(
             "admin",
             "system",
             "escalated",
-            json!({ "task_id": id, "reason": trigger_reason, "escalation_path": esc_path }),
+            json!({ "task_id": id, "tier": 3, "reason": trigger_reason, "escalation_path": esc_path }),
         );
         frozen
     } else {

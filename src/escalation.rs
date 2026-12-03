@@ -66,11 +66,13 @@ pub fn generate_escalation_brief(
 
     let mut md = format!(
         "# TIER 3 FRONTIER ESCALATION BRIEF (3-Strike Circuit Breaker)\n\n\
-         > **Copy-Paste Prompt for Gemini / ChatGPT:**\n\
-         > We hit the 3-strike circuit breaker on this local coding task. Please diagnose the root cause,\n\
-         > review what has already failed in `DECISIONS.md` and the current `git diff`, and propose a clean,\n\
-         > minimal fix that avoids repeating failed approaches.\n\n\
+         > **Copy-Paste Prompt for Gemini / ChatGPT (Tier 3 Final Escalation Orchestrator):**\n\
+         > Tier 1 (Muse AI) and Tier 2 (DeepSeek / Manual Escalation Orchestrator) hit the 3-strike\n\
+         > circuit breaker on this local coding task. Please diagnose the root cause, review what has\n\
+         > already failed in `DECISIONS.md` and the current `git diff`, and propose a clean, minimal\n\
+         > recovery plan or fix that avoids repeating failed approaches.\n\n\
          **Task ID:** `{}`\n\
+         **Escalation Tier:** Tier 3 (Final Frontier Escalation)\n\
          **Repository Root:** `{}` (`{}`)\n\
          **Trigger Reason:** {trigger_reason}\n\
          **Verification Command:** `{}`\n\n\
