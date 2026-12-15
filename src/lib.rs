@@ -1,6 +1,7 @@
 pub mod approval;
 pub mod audit;
 pub mod auth;
+pub mod bg_server;
 pub mod blackboard;
 pub mod config;
 pub mod dns_check;

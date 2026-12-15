@@ -6,6 +6,7 @@ use crate::approval::{
 };
 use crate::audit::AuditLogger;
 use crate::auth::SessionStore;
+use crate::bg_server::BackgroundServerManager;
 use crate::config::AppConfig;
 use crate::error::HarnessError;
 use crate::fs_jail::FsJail;
@@ -25,6 +26,7 @@ pub struct AppState {
     pub approvals: Arc<ApprovalQueue>,
     pub tasks: Arc<TaskStore>,
     pub active_job: Arc<ActiveJobController>,
+    pub bg_servers: Arc<BackgroundServerManager>,
     pub dns_warning: Arc<RwLock<Option<String>>>,
 }
 
@@ -48,6 +50,7 @@ impl AppState {
             approvals: Arc::new(ApprovalQueue::new()),
             tasks: Arc::new(TaskStore::new()),
             active_job: Arc::new(ActiveJobController::new()),
+            bg_servers: Arc::new(BackgroundServerManager::new()),
             dns_warning: Arc::new(RwLock::new(None)),
         }
     }

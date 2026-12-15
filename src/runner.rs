@@ -106,7 +106,7 @@ impl ActiveJobController {
 }
 
 #[cfg(windows)]
-struct WinJobGuard {
+pub(crate) struct WinJobGuard {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
@@ -117,7 +117,7 @@ unsafe impl Sync for WinJobGuard {}
 
 #[cfg(windows)]
 impl WinJobGuard {
-    fn create_kill_on_close() -> Result<Self, HarnessError> {
+    pub(crate) fn create_kill_on_close() -> Result<Self, HarnessError> {
         use std::mem::{size_of, zeroed};
         use std::ptr::null;
         use windows_sys::Win32::System::JobObjects::{
@@ -155,7 +155,7 @@ impl WinJobGuard {
         Ok(Self { handle })
     }
 
-    fn assign_pid(&self, pid: u32) -> Result<(), HarnessError> {
+    pub(crate) fn assign_pid(&self, pid: u32) -> Result<(), HarnessError> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         use windows_sys::Win32::System::Threading::{
@@ -182,7 +182,7 @@ impl WinJobGuard {
         Ok(())
     }
 
-    fn terminate(&self) {
+    pub(crate) fn terminate(&self) {
         unsafe {
             windows_sys::Win32::System::JobObjects::TerminateJobObject(self.handle, 1);
         }

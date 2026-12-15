@@ -93,7 +93,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/direct/read-lines", post(api_direct_read_lines))
         .route("/api/direct/search_replace", post(api_direct_search_replace))
         .route("/api/direct/replace_lines", post(api_direct_replace_lines))
+        .route("/api/direct/write_file", post(api_direct_write_file))
         .route("/api/direct/run", post(api_direct_run))
+        .route("/api/direct/server/start", post(api_direct_server_start))
+        .route(
+            "/api/direct/server/list",
+            get(api_direct_server_list).post(api_direct_server_list),
+        )
+        .route("/api/direct/server/logs", post(api_direct_server_logs))
+        .route("/api/direct/server/stop", post(api_direct_server_stop))
         .route("/api/direct/graphify", post(api_direct_graphify))
         .route("/api/direct/external/list", post(api_direct_external_list))
         .route("/api/direct/external/read", post(api_direct_external_read))
@@ -585,54 +593,18 @@ async fn api_direct_run(
     let jail = state.fs_jail();
     let repo_dir = jail.canonical_root(&req.root)?;
 
-    let action = ApprovalAction::RunCommand {
-        root: req.root.clone(),
-        command: req.command.clone(),
-    };
-
-    let already_approved = if let Some(ref aid) = req.approval_id {
-        state
-            .approvals
-            .consume_approved_command(aid, &req.root, &req.command)?
-    } else {
-        false
-    };
-
-    if !already_approved {
-        match evaluate_policy(&cfg, &action, None) {
-            PolicyVerdict::AutoApprove => {}
-            PolicyVerdict::HardBlock(msg) => return Err(HarnessError::Forbidden(msg)),
-            PolicyVerdict::RequireHumanApproval(reason) => {
-                if req.async_approval {
-                    let (item, _notify) = state.approvals.enqueue(action, reason.clone());
-                    state.audit.log(
-                        "run_approval_requested",
-                        "agent",
-                        "muse-agent",
-                        "pending",
-                        json!({
-                            "approval_id": item.id,
-                            "root": req.root,
-                            "command": req.command,
-                        }),
-                    );
-                    return Ok((
-                        StatusCode::ACCEPTED,
-                        Json(json!({
-                            "status": "WAITING_APPROVAL",
-                            "approval_id": item.id,
-                            "root": req.root,
-                            "command": req.command,
-                            "reason": reason,
-                            "message": "Ask the user to approve this command in the Admin Panel at http://127.0.0.1:18791 (or switch to Auto/Turbo), then retry with approval_id.",
-                        })),
-                    )
-                        .into_response());
-                } else {
-                    state.gate_action(action, None).await?;
-                }
-            }
-        }
+    if let Some(pending) = gate_command_or_enqueue(
+        &state,
+        &cfg,
+        &req.root,
+        &req.command,
+        req.async_approval,
+        req.approval_id.as_deref(),
+        "run_approval_requested",
+    )
+    .await?
+    {
+        return Ok(pending);
     }
 
     let output = run_command_in_dir(
@@ -1198,62 +1170,25 @@ async fn api_direct_upload(
         )));
     }
 
-    let action = ApprovalAction::FilePatch {
-        root: req.root.clone(),
-        rel_path: req.rel_path.clone(),
-        new_content: String::new(),
-        unified_diff: format!(
-            "--- /dev/null\n+++ b/{}\n@@ binary upload ({} bytes) @@\n",
-            req.rel_path,
-            bytes.len()
-        ),
-    };
-
-    let already_approved = if let Some(ref aid) = req.approval_id {
-        state
-            .approvals
-            .consume_approved_patch(aid, &req.root, &req.rel_path)?
-    } else {
-        false
-    };
-
-    if !already_approved {
-        match evaluate_policy(&cfg, &action, None) {
-            PolicyVerdict::AutoApprove => {}
-            PolicyVerdict::HardBlock(msg) => return Err(HarnessError::Forbidden(msg)),
-            PolicyVerdict::RequireHumanApproval(reason) => {
-                if req.async_approval {
-                    let (item, _notify) = state.approvals.enqueue(action, reason.clone());
-                    state.audit.log(
-                        "upload_approval_requested",
-                        "agent",
-                        "muse-agent",
-                        "pending",
-                        json!({
-                            "approval_id": item.id,
-                            "root": req.root,
-                            "rel_path": req.rel_path,
-                            "bytes": bytes.len(),
-                        }),
-                    );
-                    return Ok((
-                        StatusCode::ACCEPTED,
-                        Json(json!({
-                            "status": "WAITING_APPROVAL",
-                            "approval_id": item.id,
-                            "root": req.root,
-                            "rel_path": req.rel_path,
-                            "bytes": bytes.len(),
-                            "reason": reason,
-                            "message": "Ask the user to approve this file upload in http://127.0.0.1:18791, then retry with approval_id.",
-                        })),
-                    )
-                        .into_response());
-                } else {
-                    state.gate_action(action, None).await?;
-                }
-            }
-        }
+    let unified_diff = format!(
+        "--- /dev/null\n+++ b/{}\n@@ binary upload ({} bytes) @@\n",
+        req.rel_path,
+        bytes.len()
+    );
+    if let Some(pending) = gate_patch_or_enqueue(
+        &state,
+        &cfg,
+        &req.root,
+        &req.rel_path,
+        unified_diff,
+        bytes.len(),
+        req.async_approval,
+        req.approval_id.as_deref(),
+        "upload_approval_requested",
+    )
+    .await?
+    {
+        return Ok(pending);
     }
 
     let current_ro = state.config_snapshot().read_only;
@@ -1278,6 +1213,318 @@ async fn api_direct_upload(
         "bytes": bytes.len(),
     }))
     .into_response())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn gate_patch_or_enqueue(
+    state: &AppState,
+    cfg: &crate::config::AppConfig,
+    root: &str,
+    rel_path: &str,
+    unified_diff: String,
+    byte_len: usize,
+    async_approval: bool,
+    approval_id: Option<&str>,
+    audit_event: &str,
+) -> Result<Option<Response>, HarnessError> {
+    let action = ApprovalAction::FilePatch {
+        root: root.to_string(),
+        rel_path: rel_path.to_string(),
+        new_content: String::new(),
+        unified_diff,
+    };
+
+    if let Some(aid) = approval_id {
+        if state.approvals.consume_approved_patch(aid, root, rel_path)? {
+            return Ok(None);
+        }
+    }
+
+    match evaluate_policy(cfg, &action, None) {
+        PolicyVerdict::AutoApprove => Ok(None),
+        PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
+        PolicyVerdict::RequireHumanApproval(reason) => {
+            if async_approval {
+                let (item, _notify) = state.approvals.enqueue(action, reason.clone());
+                state.audit.log(
+                    audit_event,
+                    "agent",
+                    "muse-agent",
+                    "pending",
+                    json!({
+                        "approval_id": item.id,
+                        "root": root,
+                        "rel_path": rel_path,
+                        "bytes": byte_len,
+                    }),
+                );
+                Ok(Some(
+                    (
+                        StatusCode::ACCEPTED,
+                        Json(json!({
+                            "status": "WAITING_APPROVAL",
+                            "approval_id": item.id,
+                            "root": root,
+                            "rel_path": rel_path,
+                            "bytes": byte_len,
+                            "reason": reason,
+                            "message": "Ask the user to approve this file write in http://127.0.0.1:18791, then retry with approval_id.",
+                        })),
+                    )
+                        .into_response(),
+                ))
+            } else {
+                state.gate_action(action, None).await?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+async fn gate_command_or_enqueue(
+    state: &AppState,
+    cfg: &crate::config::AppConfig,
+    root: &str,
+    command: &str,
+    async_approval: bool,
+    approval_id: Option<&str>,
+    audit_event: &str,
+) -> Result<Option<Response>, HarnessError> {
+    let action = ApprovalAction::RunCommand {
+        root: root.to_string(),
+        command: command.to_string(),
+    };
+
+    if let Some(aid) = approval_id {
+        if state.approvals.consume_approved_command(aid, root, command)? {
+            return Ok(None);
+        }
+    }
+
+    match evaluate_policy(cfg, &action, None) {
+        PolicyVerdict::AutoApprove => Ok(None),
+        PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
+        PolicyVerdict::RequireHumanApproval(reason) => {
+            if async_approval {
+                let (item, _notify) = state.approvals.enqueue(action, reason.clone());
+                state.audit.log(
+                    audit_event,
+                    "agent",
+                    "muse-agent",
+                    "pending",
+                    json!({
+                        "approval_id": item.id,
+                        "root": root,
+                        "command": command,
+                    }),
+                );
+                Ok(Some(
+                    (
+                        StatusCode::ACCEPTED,
+                        Json(json!({
+                            "status": "WAITING_APPROVAL",
+                            "approval_id": item.id,
+                            "root": root,
+                            "command": command,
+                            "reason": reason,
+                            "message": "Ask the user to approve this command in the Admin Panel at http://127.0.0.1:18791 (or switch to Auto/Turbo), then retry with approval_id.",
+                        })),
+                    )
+                        .into_response(),
+                ))
+            } else {
+                state.gate_action(action, None).await?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DirectWriteFileRequest {
+    root: String,
+    #[serde(alias = "path")]
+    rel_path: String,
+    content: String,
+    #[allow(dead_code)]
+    reason: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_write_file(
+    State(state): State<AppState>,
+    Json(req): Json<DirectWriteFileRequest>,
+) -> Result<Response, HarnessError> {
+    let cfg = state.config_snapshot();
+    if cfg.read_only {
+        return Err(HarnessError::ReadOnly);
+    }
+    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
+
+    if req.content.len() as u64 > cfg.limits.max_write_bytes {
+        return Err(HarnessError::PayloadTooLarge(format!(
+            "content size {} bytes exceeds max_write_bytes ({} bytes)",
+            req.content.len(),
+            cfg.limits.max_write_bytes
+        )));
+    }
+
+    let jail = state.fs_jail();
+    let _ = jail.canonical_root(&req.root)?;
+
+    let existing = jail.read_file_bounded(&req.root, &req.rel_path).ok();
+    let created = existing.is_none();
+    let old_text = existing
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .unwrap_or("");
+    let diff = if created {
+        format!(
+            "--- /dev/null\n+++ b/{}\n@@ new UTF-8 file ({} bytes) @@\n",
+            req.rel_path,
+            req.content.len()
+        )
+    } else {
+        build_unified_diff(&req.rel_path, old_text, &req.content)
+    };
+
+    if let Some(pending) = gate_patch_or_enqueue(
+        &state,
+        &cfg,
+        &req.root,
+        &req.rel_path,
+        diff.clone(),
+        req.content.len(),
+        req.async_approval,
+        req.approval_id.as_deref(),
+        "write_file_approval_requested",
+    )
+    .await?
+    {
+        return Ok(pending);
+    }
+
+    let current_ro = state.config_snapshot().read_only;
+    jail.atomic_write(&req.root, &req.rel_path, req.content.as_bytes(), current_ro)?;
+
+    state.audit.log(
+        "direct_write_file",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "root": req.root,
+            "rel_path": req.rel_path,
+            "bytes": req.content.len(),
+            "created": created,
+        }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "rel_path": req.rel_path,
+        "bytes": req.content.len(),
+        "created": created,
+        "unified_diff": diff,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct ServerStartRequest {
+    root: String,
+    command: String,
+    label: Option<String>,
+    #[serde(default)]
+    async_approval: bool,
+    approval_id: Option<String>,
+}
+
+async fn api_direct_server_start(
+    State(state): State<AppState>,
+    Json(req): Json<ServerStartRequest>,
+) -> Result<Response, HarnessError> {
+    let cfg = state.config_snapshot();
+    let repo_dir = state.fs_jail().canonical_root(&req.root)?;
+
+    if let Some(pending) = gate_command_or_enqueue(
+        &state,
+        &cfg,
+        &req.root,
+        &req.command,
+        req.async_approval,
+        req.approval_id.as_deref(),
+        "server_start_approval_requested",
+    )
+    .await?
+    {
+        return Ok(pending);
+    }
+
+    let summary = state
+        .bg_servers
+        .start(&req.root, &repo_dir, &req.command, req.label)
+        .await?;
+
+    state.audit.log(
+        "direct_server_start",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "server_id": summary.server_id,
+            "root": summary.root,
+            "command": summary.command,
+            "pid": summary.pid,
+        }),
+    );
+
+    Ok(Json(json!(summary)).into_response())
+}
+
+async fn api_direct_server_list(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "servers": state.bg_servers.list() }))
+}
+
+#[derive(Deserialize)]
+struct ServerLogsRequest {
+    server_id: String,
+    tail: Option<usize>,
+}
+
+async fn api_direct_server_logs(
+    State(state): State<AppState>,
+    Json(req): Json<ServerLogsRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let tail = req.tail.unwrap_or(100).min(500);
+    let logs = state.bg_servers.logs(&req.server_id, tail)?;
+    Ok(Json(json!(logs)))
+}
+
+#[derive(Deserialize)]
+struct ServerStopRequest {
+    server_id: String,
+}
+
+async fn api_direct_server_stop(
+    State(state): State<AppState>,
+    Json(req): Json<ServerStopRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let summary = state.bg_servers.stop(&req.server_id)?;
+    state.audit.log(
+        "direct_server_stop",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({
+            "server_id": summary.server_id,
+            "root": summary.root,
+        }),
+    );
+    Ok(Json(json!(summary)))
 }
 
 #[derive(Deserialize)]

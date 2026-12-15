@@ -860,6 +860,7 @@ async fn api_admin_complete_manual(
 
 async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value> {
     let killed_process = state.active_job.kill_active();
+    let stopped_servers = state.bg_servers.stop_all();
     let killed_tasks = state.tasks.kill_active_tasks();
     state
         .approvals
@@ -872,6 +873,7 @@ async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value
         "killed",
         json!({
             "killed_process": killed_process,
+            "stopped_servers": stopped_servers,
             "killed_tasks": killed_tasks,
         }),
     );
@@ -879,6 +881,7 @@ async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value
     Json(json!({
         "status": "killed",
         "killed_process": killed_process,
+        "stopped_servers": stopped_servers,
         "killed_tasks": killed_tasks,
     }))
 }
