@@ -37,12 +37,23 @@ use crate::worker::tools::{
 };
 
 const AGENT_HTML: &str = include_str!("../ui/agent.html");
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+
+async fn serve_logo() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        APP_LOGO_PNG,
+    )
+}
 
 const LOGIN_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/png" href="/assets/logo.png">
 <title>Muse Local Harness - Sign In</title>
 <style>
 body { font-family: sans-serif; max-width: 460px; margin: 40px auto; padding: 0 16px; }
@@ -52,7 +63,7 @@ button { margin-top: 16px; padding: 8px 16px; }
 </style>
 </head>
 <body>
-<h1>Muse Local Harness</h1>
+<h1 style="display:flex; align-items:center; gap:10px;"><img src="/assets/logo.png" alt="Muse Local Harness" width="36" height="36" style="border-radius:8px;"> Muse Local Harness</h1>
 <p>Sign in with your Muse Secure Credentials Store entry.</p>
 <form method="POST" action="/login" id="login-form" data-testid="login-form">
   <label for="username">Username</label>
@@ -67,7 +78,8 @@ button { margin-top: 16px; padding: 8px 16px; }
 
 pub fn router(state: AppState) -> Router {
     let public_routes = Router::new()
-        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/favicon.ico", get(serve_logo))
+        .route("/assets/logo.png", get(serve_logo))
         .route("/login", get(get_login).post(post_login))
         .route("/logout", post(post_logout));
 

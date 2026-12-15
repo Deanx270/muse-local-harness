@@ -1,4 +1,7 @@
-# Muse Local Harness (Rust v1)
+<div align="center">
+  <img src="./assets/logo-github.png" alt="Muse Local Harness" width="96" />
+  <h1>Muse Local Harness (Rust v1)</h1>
+</div>
 
 A budget-first, security-hardened Windows local multi-agent harness built around **Muse AI** as the **Tier 1 Primary Worker** via HTTPS Custom Connector (or local `musebridge.local` fallback), with optional **DeepSeek / Manual Handoff** as a **Tier 2 Escalation Orchestrator** and **Frontier Models** as **Tier 3 Final Escalation**.
 

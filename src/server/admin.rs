@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::header;
 use axum::middleware;
-use axum::response::Html;
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -24,10 +24,22 @@ use crate::worker::is_graphify_on_path;
 use crate::worker::tools::reject_blackboard_bypass;
 
 const ADMIN_HTML: &str = include_str!("../ui/admin.html");
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+
+async fn serve_logo() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        APP_LOGO_PNG,
+    )
+}
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/favicon.ico", get(serve_logo))
+        .route("/assets/logo.png", get(serve_logo))
         .route("/", get(get_admin_home))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/settings", post(api_admin_update_settings))
