@@ -528,12 +528,17 @@
       el('rev-branch').textContent = res.branch || '-';
       var box = el('rev-files');
       box.innerHTML = '';
-      var files = res.files || [];
+      var files = (res.files || []).slice().sort(function(a, b) {
+        var aAcc = (a.staged && !a.unstaged) ? 1 : 0;
+        var bAcc = (b.staged && !b.unstaged) ? 1 : 0;
+        return aAcc - bAcc;
+      });
       if (files.length === 0) {
         box.textContent = 'Working tree is clean (excluding .muse-harness).';
         return;
       }
       files.forEach(function(f) {
+        var isAccepted = Boolean(f.staged && !f.unstaged);
         var wrap = document.createElement('div');
         wrap.style.borderTop = '1px solid #8884';
         wrap.style.paddingTop = '8px';
@@ -554,7 +559,25 @@
         actions.style.gap = '6px';
         actions.style.alignItems = 'center';
 
-        if (f.staged && !f.unstaged) {
+        var bodyContainer = document.createElement('div');
+        if (isAccepted) {
+          bodyContainer.classList.add('hidden');
+        }
+
+        var hasDetail = (f.tracked && f.diff) || !f.tracked;
+        if (isAccepted && hasDetail) {
+          var toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'secondary';
+          toggleBtn.textContent = 'Show Diff';
+          toggleBtn.onclick = function() {
+            var nowHidden = bodyContainer.classList.toggle('hidden');
+            toggleBtn.textContent = nowHidden ? 'Show Diff' : 'Hide Diff';
+          };
+          actions.appendChild(toggleBtn);
+        }
+
+        if (isAccepted) {
           var badge = document.createElement('span');
           badge.className = 'badge badge-ok';
           badge.textContent = 'Accepted (Staged)';
@@ -565,10 +588,16 @@
           acceptBtn.className = 'primary';
           acceptBtn.textContent = 'Accept File';
           acceptBtn.onclick = function() {
+            acceptBtn.disabled = true;
+            acceptBtn.textContent = 'Accepting...';
             api('/api/admin/git-accept', 'POST', { root: root, rel_path: f.path }).then(function() {
               el('rev-msg').textContent = 'Accepted (staged) ' + f.path;
               refreshGitReview();
-            }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+            }).catch(function(e) {
+              acceptBtn.disabled = false;
+              acceptBtn.textContent = 'Accept File';
+              el('rev-msg').textContent = 'Error: ' + e.message;
+            });
           };
           actions.appendChild(acceptBtn);
         }
@@ -580,10 +609,14 @@
           revBtn.textContent = 'Revert File';
           revBtn.onclick = function() {
             if (!window.confirm('Revert tracked changes to ' + f.path + '?')) return;
+            revBtn.disabled = true;
             api('/api/admin/git-revert', 'POST', { root: root, rel_path: f.path }).then(function() {
               el('rev-msg').textContent = 'Reverted ' + f.path;
               refreshGitReview();
-            }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+            }).catch(function(e) {
+              revBtn.disabled = false;
+              el('rev-msg').textContent = 'Error: ' + e.message;
+            });
           };
           actions.appendChild(revBtn);
         }
@@ -591,13 +624,14 @@
         wrap.appendChild(hdr);
 
         if (f.tracked && f.diff) {
-          wrap.appendChild(renderDiffHtml(f.diff));
+          bodyContainer.appendChild(renderDiffHtml(f.diff));
         } else if (!f.tracked) {
           var note = document.createElement('p');
           note.style.margin = '4px 0';
           note.textContent = '(Untracked new file — inspect or remove manually if unwanted; never deleted by harness.)';
-          wrap.appendChild(note);
+          bodyContainer.appendChild(note);
         }
+        wrap.appendChild(bodyContainer);
         box.appendChild(wrap);
       });
     }).catch(function(e) {
@@ -621,10 +655,19 @@
   el('rev-accept-all-btn').addEventListener('click', function() {
     var root = el('rev-root').value;
     if (!root) return;
+    var btn = el('rev-accept-all-btn');
+    btn.disabled = true;
+    btn.textContent = 'Accepting...';
     api('/api/admin/git-accept', 'POST', { root: root, rel_path: null }).then(function() {
       el('rev-msg').textContent = 'Accepted (staged) all changes in ' + root + '.';
+      btn.disabled = false;
+      btn.textContent = 'Accept All (Stage)';
       refreshGitReview();
-    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+    }).catch(function(e) {
+      btn.disabled = false;
+      btn.textContent = 'Accept All (Stage)';
+      el('rev-msg').textContent = 'Error: ' + e.message;
+    });
   });
   el('rev-commit-btn').addEventListener('click', function() {
     var root = el('rev-root').value;

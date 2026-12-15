@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -368,6 +368,36 @@ async fn api_admin_git_review(
         )));
     }
 
+    let mut diff_out = run_git_args(
+        &repo_dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "HEAD",
+            "--",
+            ".",
+            &exclude_spec,
+        ],
+    )
+    .await?;
+    if !diff_out.status.success() {
+        diff_out = run_git_args(
+            &repo_dir,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--",
+                ".",
+                &exclude_spec,
+            ],
+        )
+        .await?;
+    }
+    let full_diff = String::from_utf8_lossy(&diff_out.stdout);
+    let diff_by_file = split_unified_git_diff_by_file(&full_diff);
+
     let status_text = String::from_utf8_lossy(&status_out.stdout);
     let mut files = Vec::new();
     let mut untracked = Vec::new();
@@ -396,19 +426,7 @@ async fn api_admin_git_review(
             let y = &xy[1..2];
             let staged = x != " " && x != "?";
             let unstaged = y != " ";
-            let mut diff_out = run_git_args(
-                &repo_dir,
-                &["-c", "core.quotePath=false", "diff", "HEAD", "--", &rel],
-            )
-            .await?;
-            if !diff_out.status.success() {
-                diff_out = run_git_args(
-                    &repo_dir,
-                    &["-c", "core.quotePath=false", "diff", "--", &rel],
-                )
-                .await?;
-            }
-            let diff_str = String::from_utf8_lossy(&diff_out.stdout).into_owned();
+            let diff_str = diff_by_file.get(&rel).cloned().unwrap_or_default();
             files.push(json!({
                 "path": rel,
                 "status": xy.trim(),
@@ -904,4 +922,86 @@ async fn api_admin_rotate_credentials(
         "sessions_revoked": true,
         "credentials_file": display_clean_path(&out_file),
     })))
+}
+
+fn extract_diff_file_key(section: &str) -> Option<String> {
+    let mut header_path: Option<String> = None;
+    let mut minus_path: Option<String> = None;
+
+    for line in section.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(after_a) = rest.strip_prefix("a/") {
+                for (idx, _) in after_a.match_indices(" b/") {
+                    if after_a[..idx] == after_a[idx + 3..] {
+                        header_path = Some(after_a[..idx].to_string());
+                        break;
+                    }
+                }
+                if header_path.is_none() {
+                    if let Some(idx) = after_a.rfind(" b/") {
+                        header_path = Some(after_a[idx + 3..].to_string());
+                    }
+                }
+            }
+        } else if let Some(p) = line.strip_prefix("+++ b/") {
+            return Some(p.trim_end_matches('\r').to_string());
+        } else if let Some(p) = line.strip_prefix("--- a/") {
+            minus_path = Some(p.trim_end_matches('\r').to_string());
+        }
+    }
+
+    minus_path.or(header_path)
+}
+
+/// Split a multi-file `git diff` output into a map keyed by relative file path.
+pub fn split_unified_git_diff_by_file(raw_diff: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut current = String::new();
+
+    for line in raw_diff.split_inclusive('\n') {
+        if line.starts_with("diff --git ") && !current.is_empty() {
+            if let Some(key) = extract_diff_file_key(&current) {
+                map.insert(key, std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+        current.push_str(line);
+    }
+
+    if !current.is_empty() {
+        if let Some(key) = extract_diff_file_key(&current) {
+            map.insert(key, current);
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_multi_file_git_diff_including_paths_with_spaces() {
+        let sample = "\
+diff --git a/src/main.rs b/src/main.rs
+index 1111111..2222222 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/docs/my file.md b/docs/my file.md
+index 3333333..4444444 100644
+--- a/docs/my file.md
++++ b/docs/my file.md
+@@ -1 +1 @@
+-a
++b
+";
+        let map = split_unified_git_diff_by_file(sample);
+        assert_eq!(map.len(), 2);
+        assert!(map["src/main.rs"].contains("+new"));
+        assert!(map["docs/my file.md"].contains("+b"));
+    }
 }
