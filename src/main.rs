@@ -1,7 +1,14 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Mutex;
 
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::{oneshot, watch};
 use tracing_subscriber::EnvFilter;
 
 use muse_local_harness::audit::AuditLogger;
@@ -10,16 +17,41 @@ use muse_local_harness::dns_check::check_agent_host_dns;
 use muse_local_harness::secrets::SecretsStore;
 use muse_local_harness::server::{admin, agent};
 use muse_local_harness::state::AppState;
+use muse_local_harness::tray::{open_url_in_browser, spawn_tray_thread};
+
+fn init_logging(home_dir: &Path, write_file_log: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    if write_file_log {
+        let log_path = home_dir.join("daemon.log");
+        if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(Mutex::new(file))
+                .init();
+            return;
+        }
+    }
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+async fn wait_for_shutdown(mut rx: watch::Receiver<bool>) {
+    while !*rx.borrow() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let no_tray = std::env::args().any(|a| a == "--no-tray");
+    let use_tray = cfg!(windows) && !no_tray;
+    let write_file_log = cfg!(all(windows, not(debug_assertions))) && use_tray;
 
     let home_dir = resolve_harness_home()?;
+    init_logging(&home_dir, write_file_log);
+
     let (config, config_path, config_created) = AppConfig::load_or_create(&home_dir)?;
     let (secrets, secrets_path, initial_creds) = SecretsStore::load_or_create(&home_dir)?;
     let audit = AuditLogger::new(&home_dir, secrets.redactable_secrets())?;
@@ -55,6 +87,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent_url = format!("http://{}:{}", config.agent_host_alias, config.agent_port);
     let admin_url = format!("http://127.0.0.1:{}", config.admin_port);
 
+    let agent_listener = match TcpListener::bind(agent_addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+            tracing::info!("Muse Local Harness is already running; opening {admin_url}");
+            if use_tray {
+                open_url_in_browser(&admin_url);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let admin_listener = match TcpListener::bind(admin_addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+            tracing::info!("Admin panel is already running; opening {admin_url}");
+            if use_tray {
+                open_url_in_browser(&admin_url);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let tailscale_listener = match tailscale_addr {
+        Some(ts_addr) => Some((ts_addr, TcpListener::bind(ts_addr).await?)),
+        None => None,
+    };
+
     let dns_warning = check_agent_host_dns(&config.agent_host_alias, config.agent_port);
     if let Some(ref warn_msg) = dns_warning {
         tracing::warn!("{warn_msg}");
@@ -74,18 +133,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "admin_addr": admin_addr.to_string(),
             "execution_mode": state.execution_mode(),
             "read_only": state.config_snapshot().read_only,
+            "tray_enabled": use_tray,
         }),
     );
-
-    let agent_router = agent::router(state.clone());
-    let admin_router = admin::router(state.clone());
-
-    let agent_listener = TcpListener::bind(agent_addr).await?;
-    let admin_listener = TcpListener::bind(admin_addr).await?;
-    let tailscale_listener = match tailscale_addr {
-        Some(ts_addr) => Some((ts_addr, TcpListener::bind(ts_addr).await?)),
-        None => None,
-    };
 
     tracing::info!("Agent Bridge listening on {agent_addr} (Host: {agent_url})");
     if let Some((ts_addr, _)) = &tailscale_listener {
@@ -93,29 +143,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tracing::info!("Admin Control Panel listening on {admin_addr} (Host: {admin_url})");
 
+    let (shutdown_watch_tx, shutdown_watch_rx) = watch::channel(false);
+    let (tray_shutdown_tx, tray_shutdown_rx) = oneshot::channel::<()>();
+
+    if use_tray {
+        spawn_tray_thread(state.clone(), admin_url.clone(), tray_shutdown_tx);
+    } else {
+        drop(tray_shutdown_tx);
+    }
+
+    let watch_tx_sig = shutdown_watch_tx.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("Ctrl+C received; shutting down gracefully");
+            }
+            _ = tray_shutdown_rx => {
+                tracing::info!("Tray quit requested; shutting down gracefully");
+            }
+        }
+        let _ = watch_tx_sig.send(true);
+    });
+
+    let agent_router = agent::router(state.clone());
+    let admin_router = admin::router(state.clone());
     let tailscale_router = agent_router.clone();
+
+    let rx_agent = shutdown_watch_rx.clone();
+    let rx_admin = shutdown_watch_rx.clone();
+    let rx_ts = shutdown_watch_rx;
+
     let tailscale_fut = async move {
         if let Some((_ts_addr, listener)) = tailscale_listener {
             axum::serve(listener, tailscale_router)
+                .with_graceful_shutdown(wait_for_shutdown(rx_ts))
                 .await
                 .map_err(std::io::Error::other)?;
         }
         Ok::<(), std::io::Error>(())
     };
 
-    tokio::try_join!(
+    let serve_res = tokio::try_join!(
         async {
             axum::serve(agent_listener, agent_router)
+                .with_graceful_shutdown(wait_for_shutdown(rx_agent))
                 .await
                 .map_err(std::io::Error::other)
         },
         async {
             axum::serve(admin_listener, admin_router)
+                .with_graceful_shutdown(wait_for_shutdown(rx_admin))
                 .await
                 .map_err(std::io::Error::other)
         },
         tailscale_fut,
-    )?;
+    );
 
+    let _ = state.active_job.kill_active();
+    let _ = state.bg_servers.stop_all();
+
+    serve_res?;
     Ok(())
 }
