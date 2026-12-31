@@ -1,65 +1,120 @@
 <p align="center">
-  <img src="assets/logo-muse-dark.png" alt="Muse Local Harness" width="112" />
+  <img src="assets/logo-muse-dark.png" alt="Muse Local Harness" width="96" />
 </p>
 
 <h1 align="center">Muse Local Harness</h1>
 
 <p align="center">
-  A security-hardened Windows local harness for <strong>Muse AI</strong> — running quietly in the System Tray with a clean loopback web dashboard.
+  A local Windows companion that lets <strong>Muse AI</strong> read, edit, run commands, and manage dev servers inside folders you choose — safely, with a simple dashboard in your browser.
 </p>
 
 ---
 
-## What It Does
-Gives **Muse AI** safe, sandboxed access to whitelisted local project repositories without public tunnels, API keys, or terminal clutter:
-- **Direct Code Tools:** list, regex search, line-range read, CRLF-preserving `search_replace` / `replace_lines`, atomic `write_file` (`.js`, `.bat`, `.ps1`, etc.), and base64 binary `upload` — **no delete tool or endpoint** exists anywhere.
-- **Commands & Managed Dev Servers:** Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) guarantee clean process-tree shutdown and 500-line stdout/stderr tails.
-- **Permission Modes:** `Request Review` (`strict`), `Auto` (`cautious_auto_approve`), and `Turbo` (`turbo`) — switchable from the top bar or System Tray icon. Destructive Git commands (`push --force`, `reset --hard`, `clean -f`) always require explicit approval.
-- **4-Tab Admin Control Panel (`http://127.0.0.1:18791`):**
-  - **Changes:** conditional approval tray, stuck-loop prompt, master-detail diff viewer with auto-collapsed `Accepted (staged)` rows, and `Commit staged`.
-  - **Servers:** live managed dev servers with inline log tails + recent command table.
-  - **Projects:** structured root rows (with live path-exists status), per-project progress markdown preference (`Ask on setup` / `PROGRESS.md` / `Off`), and read-only external reference folders.
-  - **Settings:** **Muse** (default cobalt blue) and **Rust** (optional orange) palettes following your **System** light/dark theme, safety toggles, allowlist chips, stuck threshold, connector URL & brief copy, credential rotation, and collapsible network/audit log.
-- **Human-in-the-Loop Stuck Check:** After `stuck_threshold` (default `3`) repeated failures or repeated patches to the same file without passing verification, Muse asks whether to **continue trying** or generate a **`HANDOFF.md`** snapshot.
-- **Zero Extra API Keys:** Built solely for Muse AI (no DeepSeek/OpenAI worker client, no `reqwest`, no USD cost meters).
+## Easiest Way to Set Up (Let Muse Guide You)
 
-## Hybrid Workflow with Muse for Windows App
-| Task | Best Tool |
-|---|---|
-| External files/images (up to 50 MB / 2 GiB), GUI apps, Roblox Studio screenshots, clipboard, notifications | **Muse for Windows App** |
-| `.js`/`.bat`/`.ps1` edits & creation, repo-wide regex grep, Git & tests, dev servers + logs, diff review | **Local Harness** |
+Muse AI has its own cloud computer and can read this repository directly. Open a chat on Muse's website and paste:
 
-*Never launch Git Bash or terminal windows via `computer.control`.*
+> Read `https://github.com/Deanx270/muse-local-harness` (especially `README.md` and `CONNECTOR-BRIEF.md`) and walk me through setting it up on my Windows PC step by step so you can work on my local files.
 
-## Quick Start (Windows)
-1. **Build or launch:**
-   ```powershell
-   cargo build --release
-   Start-Process -FilePath ".\target\release\muse-local-harness.exe"
-   ```
-   Use `--no-tray` to run in the foreground with console logs. Double-click the System Tray icon anytime to open `http://127.0.0.1:18791`.
-2. **Expose privately via Tailscale HTTPS (required for Muse Custom Connectors):**
-   ```powershell
-   tailscale serve --bg http://127.0.0.1:18790
-   ```
-   Set `extra_agent_hosts` in Settings (e.g. `your-machine.your-tailnet.ts.net`). Plain HTTP `:18790` will return `401` on Custom Connectors because Bearer tokens require HTTPS on port `443`.
-3. **Connect Muse:** Copy the brief from **Settings → Copy brief** (or [CONNECTOR-BRIEF.md](CONNECTOR-BRIEF.md)) into a Muse chat and enter your Connector Bearer Token from `%USERPROFILE%\.muse-harness\connector-credentials.txt` (or `initial-credentials.txt`) through Muse's secure credential prompt — never paste tokens into chat.
-4. **Browser fallback (optional):** Run `setup-hosts.ps1` as Administrator to map `127.0.0.1 musebridge.local` (`-Remove` reverts) and open `http://musebridge.local:18790`.
+---
 
-## Security Invariants
-- Admin (`127.0.0.1:18791`) is strictly loopback-only and rejects foreign `Host` headers.
-- Agent (`18790`) binds only to loopback plus an optional private/Tailscale CGNAT address (never `0.0.0.0`).
-- External reference folders are strictly read-only (list/read/download/copy into project root only); `%USERPROFILE%\.muse-harness` and Windows device paths are always hard-blocked.
-- Plain-HTTP `HttpOnly; SameSite=Lax` session cookies on `musebridge.local`; constant-time SHA-256 verification for Connector Bearer tokens; Argon2id password hashes; redacted JSONL `audit.log`.
-- No delete endpoint anywhere on either surface.
+## What You Need
 
-## Verify
+- **Windows 10 or 11**
+- **A Muse AI account**
+- **Tailscale** ([tailscale.com](https://tailscale.com)) with a **free account** — gives Muse a private HTTPS link to your PC without exposing anything to the public internet
+- **Rust toolchain** ([rustup.rs](https://rustup.rs)) — only needed if building `muse-local-harness.exe` from source (MSVC build tools on Windows)
+
+---
+
+## First-Time Setup
+
+### 1. Build and run the app
+```powershell
+git clone https://github.com/Deanx270/muse-local-harness.git
+cd muse-local-harness
+cargo build --release
+Start-Process -FilePath ".\target\release\muse-local-harness.exe"
+```
+A small **M** icon appears in your Windows System Tray (near the clock). Double-click it anytime to open the dashboard at **`http://127.0.0.1:18791`**.
+
+> Stop the running app first before rebuilding (`cargo build --release`), otherwise Windows blocks overwriting the `.exe`.
+
+### 2. Turn on your private Tailscale HTTPS link
+Make sure Tailscale is installed, signed in, and **MagicDNS + HTTPS** are enabled in your Tailscale admin console. Then run:
+```powershell
+tailscale serve --bg http://127.0.0.1:18790
+tailscale serve status
+```
+Copy the `https://<your-pc>.<your-tailnet>.ts.net` URL shown by `tailscale serve status`.
+
+> Muse Custom Connectors require **HTTPS on port 443** (plain `http://...:18790` returns `401`).
+
+### 3. Add a project folder and Tailscale hostname
+Open **`http://127.0.0.1:18791`**:
+1. Go to **Projects → Add project**, give it a short name (for example `my-app`), and paste the folder path on your PC.
+2. Go to **Settings → Advanced network & activity log**, paste your MagicDNS hostname (for example `my-pc.tail12345.ts.net`, without `https://`) into **Extra agent hostnames**, and click **Save network settings**.
+3. While in **Settings**, click **Copy brief**.
+
+### 4. Connect Muse AI
+1. On Muse's website, paste the copied brief (from **Copy brief**, or [CONNECTOR-BRIEF.md](CONNECTOR-BRIEF.md)) into a chat along with your `https://...ts.net` URL.
+2. Open `%USERPROFILE%\.muse-harness\initial-credentials.txt` (or `connector-credentials.txt` if upgraded) and copy the `mlh_...` **Connector Bearer Token**.
+3. Enter that token **only** when Muse opens its secure credential prompt — never paste it into regular chat messages.
+4. Ask Muse to call `GET /api/health` and list your project folder to confirm it works.
+
+### Optional: Browser Fallback (`http://musebridge.local:18790`)
+If you prefer not to use Tailscale, run `setup-hosts.ps1` in an **Administrator PowerShell** (`.\setup-hosts.ps1 -Remove` undoes it), open `http://musebridge.local:18790`, and sign in using the username/password in `%USERPROFILE%\.muse-harness\initial-credentials.txt`.
+
+---
+
+## Everyday Use
+
+- **System Tray icon:** Double-click to open the dashboard. Right-click to switch permission modes, stop running jobs/servers, or quit.
+- **Dashboard (`http://127.0.0.1:18791`):**
+  - **Changes:** Review diffs file by file, approve/reject pending requests, stage (`Accept`), commit, or revert tracked changes.
+  - **Servers:** View running dev servers, live logs, recent commands, and stop servers cleanly.
+  - **Projects:** Add/edit/remove allowed folders, check if a path moved, manage per-project progress logs, and control read-only external folders.
+  - **Settings:** Choose **Muse** (blue, default) or **Rust** (orange) palette with **System / Light / Dark** theme, toggle read-only mode, edit allowed commands, adjust the stuck-loop threshold, copy the connector brief, or rotate credentials.
+- **Permission modes:**
+  - **Review** (`strict`, default): asks before every edit, upload, and command.
+  - **Auto** (`cautious_auto_approve`): auto-approves edits and allowlisted commands.
+  - **Turbo** (`turbo`): auto-approves non-destructive actions inside project folders; destructive Git commands (`push --force`, `reset --hard`, `clean -f`) still ask first.
+- **Progress log & stuck-loop checks:**
+  - On your first task in a project, Muse asks **in chat** whether you want it to maintain a markdown progress file (default `PROGRESS.md`) and saves your choice.
+  - If the same command fails or the same file gets patched repeatedly without passing (default `3`), Muse asks **in chat** whether to keep trying or create a `HANDOFF.md` snapshot.
+
+### Using Alongside the Muse for Windows App
+If you also use the official Muse for Windows app: let it handle large external files/images, GUI apps, screenshots, clipboard, and notifications; let Local Harness handle script edits (`.js`, `.bat`, `.ps1`), repo-wide code search, Git/tests, managed dev servers, and diff review.
+
+---
+
+## Safety & Privacy
+
+- **Loopback admin:** `http://127.0.0.1:18791` is only reachable on your PC.
+- **No delete tool:** There is no delete endpoint on either surface.
+- **Folder sandbox:** Muse can only edit inside projects you add under **Projects**. External folders are strictly read-only, and `%USERPROFILE%\.muse-harness` is always blocked.
+- **No extra API keys:** Built purely for Muse AI — credentials are hashed (Argon2id / SHA-256) and never echoed back over HTTP.
+- **Clean shutdown:** Commands and dev servers run inside Windows Job Objects so stopping or quitting terminates child processes cleanly.
+
+---
+
+## Troubleshooting
+
+- **Muse gets `401 Unauthorized`:** Check that you're using the `https://...ts.net` URL from `tailscale serve status` (not `http://...:18790`) and re-enter the `mlh_...` token in Muse's secure credential prompt.
+- **Muse gets `403 Forbidden`:** Make sure your exact MagicDNS hostname is listed in **Settings → Advanced network & activity log → Extra agent hostnames**, or verify the folder is writable (not in Safe Read-Only mode).
+- **Dashboard says `Path not found`:** Open **Projects → Edit** and update the folder path if you moved the repository.
+- **Logs:** Check `%USERPROFILE%\.muse-harness\daemon.log` or run `.\target\release\muse-local-harness.exe --no-tray` in a terminal to watch logs live.
+
+---
+
+## Development
+
 ```powershell
 cargo clippy --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo build --release
 ```
 
-## Notes
-- Previous multi-tier/DeepSeek worker code remains accessible in Git history (commit `b648a80`). `blackboard` and `graphify` are excluded from the active build.
-- Running `muse-local-harness.exe` should be stopped before running `cargo build --release` to avoid Windows file locks (`os error 5`).
+## License
+
+[MIT](LICENSE)
