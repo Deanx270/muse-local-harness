@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo-muse-dark.png" alt="Muse Local Harness" width="96" />
+  <img src="assets/logo-github.png" alt="Muse Local Harness" width="96" />
 </p>
 
 <h1 align="center">Muse Local Harness</h1>
@@ -60,7 +60,7 @@ Open **`http://127.0.0.1:18791`**:
 1. On Muse's website, paste the copied brief (from **Copy brief**, or [CONNECTOR-BRIEF.md](CONNECTOR-BRIEF.md)) into a chat along with your `https://...ts.net` URL.
 2. Open `%USERPROFILE%\.muse-harness\initial-credentials.txt` (or `connector-credentials.txt` if upgraded) and copy the `mlh_...` **Connector Bearer Token**.
 3. Enter that token **only** when Muse opens its secure credential prompt — never paste it into regular chat messages.
-4. Ask Muse to call `GET /api/health` and list your project folder to confirm it works.
+4. Ask Muse to call `GET /api/health` and list your project folder to confirm it works. During setup, Muse will also share your local dashboard link (**`http://127.0.0.1:18791`**) so you can easily monitor changes, approvals, and dev servers.
 
 ### Optional: Browser Fallback (`http://musebridge.local:18790`)
 If you prefer not to use Tailscale, run `setup-hosts.ps1` in an **Administrator PowerShell** (`.\setup-hosts.ps1 -Remove` undoes it), open `http://musebridge.local:18790`, and sign in using the username/password in `%USERPROFILE%\.muse-harness\initial-credentials.txt`.
