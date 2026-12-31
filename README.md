@@ -23,22 +23,32 @@ Muse AI has its own cloud computer and can read this repository directly. Open a
 - **Windows 10 or 11**
 - **A Muse AI account**
 - **Tailscale** ([tailscale.com](https://tailscale.com)) with a **free account** — gives Muse a private HTTPS link to your PC without exposing anything to the public internet
-- **Rust toolchain** ([rustup.rs](https://rustup.rs)) — only needed if building `muse-local-harness.exe` from source (MSVC build tools on Windows)
+- **Rust toolchain** ([rustup.rs](https://rustup.rs)) — *optional*, only needed if you prefer building from source instead of downloading the prebuilt `.exe`
 
 ---
 
 ## First-Time Setup
 
-### 1. Build and run the app
+### 1. Download and run the app
+Download **`muse-local-harness.exe`** from the [latest GitHub Release](https://github.com/Deanx270/muse-local-harness/releases/latest) (each release is built automatically from this repo's source with a matching `.sha256` checksum), then double-click it to start.
+
+> Because the `.exe` is unsigned, Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway** (or build from source below if you prefer).
+
+A small **M** icon appears in your Windows System Tray (near the clock). Double-click it anytime to open the dashboard at **`http://127.0.0.1:18791`**.
+
+<details>
+<summary>Prefer to build from source instead?</summary>
+
 ```powershell
 git clone https://github.com/Deanx270/muse-local-harness.git
 cd muse-local-harness
 cargo build --release
 Start-Process -FilePath ".\target\release\muse-local-harness.exe"
 ```
-A small **M** icon appears in your Windows System Tray (near the clock). Double-click it anytime to open the dashboard at **`http://127.0.0.1:18791`**.
 
-> Stop the running app first before rebuilding (`cargo build --release`), otherwise Windows blocks overwriting the `.exe`.
+Stop the running app first before rebuilding, otherwise Windows blocks overwriting the `.exe`.
+
+</details>
 
 ### 2. Turn on your private Tailscale HTTPS link
 Make sure Tailscale is installed, signed in, and **MagicDNS + HTTPS** are enabled in your Tailscale admin console. Then run:
