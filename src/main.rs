@@ -46,6 +46,7 @@ async fn wait_for_shutdown(mut rx: watch::Receiver<bool>) {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let no_tray = std::env::args().any(|a| a == "--no-tray");
+    let open_dashboard = std::env::args().any(|a| a == "--open-dashboard");
     let use_tray = cfg!(windows) && !no_tray;
     let write_file_log = cfg!(all(windows, not(debug_assertions))) && use_tray;
 
@@ -148,6 +149,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if use_tray {
         spawn_tray_thread(state.clone(), admin_url.clone(), tray_shutdown_tx);
+        if open_dashboard {
+            open_url_in_browser(&admin_url);
+        }
     } else {
         drop(tray_shutdown_tx);
     }
