@@ -153,7 +153,7 @@ impl Default for AppConfig {
                 "npm test".to_string(),
                 "pytest".to_string(),
             ],
-            command_timeout_secs: 120,
+            command_timeout_secs: 50,
             limits: LimitsConfig::default(),
         }
     }
@@ -445,6 +445,7 @@ mod tests {
         assert_eq!(cfg.approval_mode, ApprovalMode::Strict);
         assert_eq!(cfg.stuck_threshold, DEFAULT_STUCK_THRESHOLD);
         assert_eq!(cfg.default_progress_filename, "PROGRESS.md");
+        assert_eq!(cfg.command_timeout_secs, 50);
         assert_eq!(cfg.bind_addr, "127.0.0.1");
         assert!(cfg.validate().is_ok());
     }

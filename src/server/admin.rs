@@ -377,11 +377,12 @@ async fn api_admin_git_review(
             let y = &xy[1..2];
             let staged = x != " " && x != "?";
             let unstaged = y != " ";
+            let is_new_staged = x == "A";
             let diff_str = diff_by_file.get(&rel).cloned().unwrap_or_default();
             files.push(json!({
                 "path": rel,
                 "status": xy.trim(),
-                "tracked": true,
+                "tracked": !is_new_staged,
                 "staged": staged,
                 "unstaged": unstaged,
                 "diff": diff_str,

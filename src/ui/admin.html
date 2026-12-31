@@ -721,8 +721,8 @@
         <div class="section">
           <div class="section-head">
             <div>
-              <h2>Managed dev servers</h2>
-              <p class="section-desc">Run inside Windows Job Objects so process trees stop cleanly on Stop or Quit.</p>
+              <h2>Background jobs &amp; dev servers</h2>
+              <p class="section-desc">Run inside Windows Job Objects so long builds, renders, and servers stop cleanly on Stop or Quit.</p>
             </div>
             <button type="button" id="servers-refresh-btn" class="btn btn-secondary">Refresh</button>
           </div>
@@ -824,7 +824,7 @@
           <h2>Stuck-loop check &amp; progress log</h2>
           <div class="grid-2">
             <label class="field">
-              <span>Prompt user after consecutive failures</span>
+              <span>Prompt user after repeated failures or patches</span>
               <input id="set-stuck-threshold" type="number" min="1" max="50" class="input tabnum">
             </label>
             <label class="field">
@@ -1351,8 +1351,8 @@
       return;
     }
 
-    el('rev-accept-all-btn').classList.remove('hidden');
-    el('rev-revert-all-btn').classList.remove('hidden');
+    el('rev-accept-all-btn').classList.toggle('hidden', unrev.length === 0);
+    el('rev-revert-all-btn').classList.toggle('hidden', !files.some(function(f) { return f.tracked; }));
 
     el('rev-summary').textContent = files.length + ' changed · ' + totalStaged + ' staged';
     el('changes-empty').classList.add('hidden');
@@ -1420,7 +1420,7 @@
     badge.className = 'pill ' + (isAccepted ? 'pill-ok' : 'pill-neutral');
     el('diff-accept-btn').classList.toggle('hidden', isAccepted);
     el('diff-revert-btn').classList.toggle('hidden', !current.tracked);
-    renderDiffLines(el('diff-body'), current.diff, !current.tracked);
+    renderDiffLines(el('diff-body'), current.diff, !current.tracked && !current.staged);
   }
 
   function refreshGitReview() {
