@@ -8,21 +8,32 @@ mod win_impl {
 
     use serde_json::json;
     use tokio::sync::oneshot;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW,
+        EndPaint, FillRect, FrameRgn, GetDC, GetDeviceCaps, ReleaseDC, SelectObject, SetBkMode,
+        SetTextColor, SetWindowRgn, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+        DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE,
+        FW_NORMAL, FW_SEMIBOLD, HFONT, LOGPIXELSY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     use windows_sys::Win32::UI::Shell::{
-        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
-        NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
-        NOTIFYICONDATAW,
+        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+        NIM_MODIFY, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-        LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-        TrackPopupMenu, TranslateMessage, HICON, IDC_ARROW, IDI_APPLICATION, MF_CHECKED,
-        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
-        SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY,
-        WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, DrawIconEx, GetClientRect,
+        GetCursorPos, GetMessageW, GetSystemMetrics, KillTimer, LoadCursorW, LoadIconW,
+        PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+        SetLayeredWindowAttributes, SetTimer, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
+        TranslateMessage, DI_NORMAL, HICON, IDC_ARROW, IDC_HAND, IDI_APPLICATION, LWA_ALPHA,
+        MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CYSMICON,
+        SPI_GETWORKAREA, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use crate::config::ApprovalMode;
@@ -47,8 +58,31 @@ mod win_impl {
         shutdown_tx: Option<oneshot::Sender<()>>,
     }
 
+    const TIMER_FADE_IN: usize = 1;
+    const TIMER_HOLD: usize = 2;
+    const TIMER_FADE_OUT: usize = 3;
+
+    const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    struct PopupContext {
+        hwnd: HWND,
+        admin_url: String,
+        icon: HICON,
+        owns_icon: bool,
+        title_font: HFONT,
+        body_font: HFONT,
+        hint_font: HFONT,
+        scale: f32,
+        light_mode: bool,
+        alpha: u8,
+        close_rect: RECT,
+    }
+
     thread_local! {
         static TRAY_CTX: RefCell<Option<TrayContext>> = const { RefCell::new(None) };
+        static POPUP_CTX: RefCell<Option<PopupContext>> = const { RefCell::new(None) };
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -103,27 +137,397 @@ mod win_impl {
         }
     }
 
-    fn show_startup_notification(hwnd: HWND, balloon_icon: HICON, is_custom: bool, admin_url: &str) {
-        let mut nid: NOTIFYICONDATAW = unsafe { zeroed() };
-        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = TRAY_ICON_ID;
-        nid.uFlags = NIF_INFO;
-        copy_wide_into(&mut nid.szInfoTitle, "Muse Local Harness is running");
-        copy_wide_into(
-            &mut nid.szInfo,
-            &format!(
-                "Click here or double-click the orange M tray icon (^ if hidden) to open {admin_url}"
-            ),
-        );
-        if is_custom && !balloon_icon.is_null() {
-            nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
-            nid.hBalloonIcon = balloon_icon;
+    fn system_uses_light_theme() -> bool {
+        let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let value = to_wide("SystemUsesLightTheme");
+        let mut data: u32 = 1;
+        let mut size = size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&mut data as *mut u32).cast(),
+                &mut size,
+            )
+        };
+        if status == 0 {
+            data != 0
         } else {
-            nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+            true
         }
+    }
+
+    fn scale_px(px: i32, scale: f32) -> i32 {
+        ((px as f32) * scale).round() as i32
+    }
+
+    fn create_ui_font(pt_px: i32, weight: u32) -> HFONT {
+        let face = to_wide("Segoe UI");
         unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &nid);
+            CreateFontW(
+                -pt_px,
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                (DEFAULT_PITCH | FF_DONTCARE) as u32,
+                face.as_ptr(),
+            )
+        }
+    }
+
+    fn draw_popup_text(hdc: windows_sys::Win32::Graphics::Gdi::HDC, font: HFONT, color: COLORREF, text: &str, rect: &mut RECT, format: u32) {
+        let wide = to_wide(text);
+        let len = wide.len().saturating_sub(1) as i32;
+        unsafe {
+            let old = SelectObject(hdc, font as _);
+            SetTextColor(hdc, color);
+            DrawTextW(hdc, wide.as_ptr(), len, rect, format);
+            SelectObject(hdc, old);
+        }
+    }
+
+    unsafe extern "system" fn popup_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                POPUP_CTX.with(|cell| {
+                    if let Some(ctx) = cell.borrow().as_ref() {
+                        let mut rc: RECT = zeroed();
+                        GetClientRect(hwnd, &mut rc);
+                        let (bg, border, title_fg, body_fg, hint_fg) = if ctx.light_mode {
+                            (
+                                rgb(255, 255, 255),
+                                rgb(208, 215, 222),
+                                rgb(17, 24, 39),
+                                rgb(75, 85, 99),
+                                rgb(107, 114, 128),
+                            )
+                        } else {
+                            (
+                                rgb(31, 33, 40),
+                                rgb(58, 62, 74),
+                                rgb(243, 244, 246),
+                                rgb(201, 205, 214),
+                                rgb(154, 161, 174),
+                            )
+                        };
+
+                        let bg_brush = CreateSolidBrush(bg);
+                        FillRect(hdc, &rc, bg_brush);
+                        DeleteObject(bg_brush as _);
+
+                        let s = ctx.scale;
+                        let radius = scale_px(12, s) * 2;
+                        let frame_rgn = CreateRoundRectRgn(0, 0, rc.right, rc.bottom, radius, radius);
+                        let border_brush = CreateSolidBrush(border);
+                        FrameRgn(hdc, frame_rgn, border_brush, 1, 1);
+                        DeleteObject(border_brush as _);
+                        DeleteObject(frame_rgn as _);
+
+                        let icon_sz = scale_px(36, s);
+                        let icon_x = scale_px(16, s);
+                        let icon_y = (rc.bottom - icon_sz) / 2;
+                        if !ctx.icon.is_null() {
+                            DrawIconEx(hdc, icon_x, icon_y, ctx.icon, icon_sz, icon_sz, 0, null_mut(), DI_NORMAL);
+                        }
+
+                        SetBkMode(hdc, TRANSPARENT as i32);
+                        let text_left = scale_px(64, s);
+                        let text_right = rc.right - scale_px(34, s);
+                        let base_fmt = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX;
+
+                        let mut title_rc = RECT {
+                            left: text_left,
+                            top: scale_px(14, s),
+                            right: text_right,
+                            bottom: scale_px(34, s),
+                        };
+                        draw_popup_text(
+                            hdc,
+                            ctx.title_font,
+                            title_fg,
+                            "Muse Local Harness is running",
+                            &mut title_rc,
+                            base_fmt,
+                        );
+
+                        let mut body_rc = RECT {
+                            left: text_left,
+                            top: scale_px(36, s),
+                            right: text_right,
+                            bottom: scale_px(54, s),
+                        };
+                        draw_popup_text(
+                            hdc,
+                            ctx.body_font,
+                            body_fg,
+                            "Click here to open the dashboard",
+                            &mut body_rc,
+                            base_fmt,
+                        );
+
+                        let mut hint_rc = RECT {
+                            left: text_left,
+                            top: scale_px(54, s),
+                            right: text_right,
+                            bottom: scale_px(72, s),
+                        };
+                        draw_popup_text(
+                            hdc,
+                            ctx.hint_font,
+                            hint_fg,
+                            "Orange M in System Tray (^ if hidden)",
+                            &mut hint_rc,
+                            base_fmt,
+                        );
+
+                        let mut close_rc = ctx.close_rect;
+                        draw_popup_text(
+                            hdc,
+                            ctx.body_font,
+                            hint_fg,
+                            "\u{00D7}",
+                            &mut close_rc,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                    }
+                });
+                EndPaint(hwnd, &ps);
+                0
+            }
+            WM_TIMER => {
+                let mut should_destroy = false;
+                let mut start_hold = false;
+                let mut start_fade_out = false;
+                let mut next_alpha: Option<u8> = None;
+
+                POPUP_CTX.with(|cell| {
+                    if let Some(ctx) = cell.borrow_mut().as_mut() {
+                        match wparam {
+                            TIMER_FADE_IN => {
+                                let a = ctx.alpha.saturating_add(45);
+                                ctx.alpha = a.min(250);
+                                next_alpha = Some(ctx.alpha);
+                                if ctx.alpha >= 250 {
+                                    start_hold = true;
+                                }
+                            }
+                            TIMER_HOLD => {
+                                start_fade_out = true;
+                            }
+                            TIMER_FADE_OUT => {
+                                if ctx.alpha <= 25 {
+                                    ctx.alpha = 0;
+                                    should_destroy = true;
+                                } else {
+                                    ctx.alpha -= 25;
+                                    next_alpha = Some(ctx.alpha);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                if let Some(alpha) = next_alpha {
+                    SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+                }
+                if start_hold {
+                    KillTimer(hwnd, TIMER_FADE_IN);
+                    SetTimer(hwnd, TIMER_HOLD, 5000, None);
+                }
+                if start_fade_out {
+                    KillTimer(hwnd, TIMER_HOLD);
+                    SetTimer(hwnd, TIMER_FADE_OUT, 25, None);
+                }
+                if should_destroy {
+                    KillTimer(hwnd, TIMER_FADE_OUT);
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let open_target = POPUP_CTX.with(|cell| {
+                    cell.borrow().as_ref().and_then(|ctx| {
+                        let cr = ctx.close_rect;
+                        let hit_close = x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom;
+                        if hit_close {
+                            None
+                        } else {
+                            Some(ctx.admin_url.clone())
+                        }
+                    })
+                });
+                if let Some(url) = open_target {
+                    open_url_in_browser(&url);
+                }
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                KillTimer(hwnd, TIMER_FADE_IN);
+                KillTimer(hwnd, TIMER_HOLD);
+                KillTimer(hwnd, TIMER_FADE_OUT);
+                POPUP_CTX.with(|cell| {
+                    if let Some(ctx) = cell.borrow_mut().take() {
+                        if !ctx.title_font.is_null() {
+                            DeleteObject(ctx.title_font as _);
+                        }
+                        if !ctx.body_font.is_null() {
+                            DeleteObject(ctx.body_font as _);
+                        }
+                        if !ctx.hint_font.is_null() {
+                            DeleteObject(ctx.hint_font as _);
+                        }
+                        if ctx.owns_icon && !ctx.icon.is_null() {
+                            DestroyIcon(ctx.icon);
+                        }
+                    }
+                });
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    fn show_startup_popup(hinstance: *mut core::ffi::c_void, admin_url: &str, fallback_icon: HICON) {
+        unsafe {
+            let class_name = to_wide("MuseLocalHarnessPopupClass");
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(popup_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: null_mut(),
+                hCursor: LoadCursorW(null_mut(), IDC_HAND),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: class_name.as_ptr(),
+            };
+            RegisterClassW(&wc);
+
+            let screen_dc = GetDC(null_mut());
+            let dpi = if !screen_dc.is_null() {
+                let d = GetDeviceCaps(screen_dc, LOGPIXELSY as i32);
+                ReleaseDC(null_mut(), screen_dc);
+                if d > 0 { d } else { 96 }
+            } else {
+                96
+            };
+            let scale = (dpi as f32) / 96.0;
+
+            let width = scale_px(340, scale);
+            let height = scale_px(84, scale);
+            let margin = scale_px(12, scale);
+
+            let mut work: RECT = zeroed();
+            let got_work = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                (&mut work as *mut RECT).cast(),
+                0,
+            );
+            let (x, y) = if got_work != 0 {
+                (work.right - width - margin, work.bottom - height - margin)
+            } else {
+                (margin, margin)
+            };
+
+            let title = to_wide("Muse Local Harness");
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                x,
+                y,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null(),
+            );
+            if hwnd.is_null() {
+                tracing::warn!("Failed to create startup popup window");
+                return;
+            }
+
+            let radius = scale_px(12, scale) * 2;
+            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+            if !rgn.is_null() {
+                SetWindowRgn(hwnd, rgn, 1);
+            }
+
+            let icon_sz = scale_px(36, scale);
+            let custom_icon = CreateIconFromResourceEx(
+                TRAY_ICON_PNG.as_ptr(),
+                TRAY_ICON_PNG.len() as u32,
+                1,
+                0x0003_0000,
+                icon_sz,
+                icon_sz,
+                0,
+            );
+            let owns_icon = !custom_icon.is_null();
+            let icon = if owns_icon { custom_icon } else { fallback_icon };
+
+            let close_rect = RECT {
+                left: width - scale_px(30, scale),
+                top: scale_px(8, scale),
+                right: width - scale_px(8, scale),
+                bottom: scale_px(30, scale),
+            };
+
+            POPUP_CTX.with(|cell| {
+                *cell.borrow_mut() = Some(PopupContext {
+                    hwnd,
+                    admin_url: admin_url.to_string(),
+                    icon,
+                    owns_icon,
+                    title_font: create_ui_font(scale_px(14, scale), FW_SEMIBOLD),
+                    body_font: create_ui_font(scale_px(12, scale), FW_NORMAL),
+                    hint_font: create_ui_font(scale_px(11, scale), FW_NORMAL),
+                    scale,
+                    light_mode: system_uses_light_theme(),
+                    alpha: 0,
+                    close_rect,
+                });
+            });
+
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetTimer(hwnd, TIMER_FADE_IN, 16, None);
+        }
+    }
+
+    fn close_startup_popup() {
+        let maybe_hwnd = POPUP_CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.hwnd));
+        if let Some(hwnd) = maybe_hwnd {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
         }
     }
 
@@ -274,6 +678,7 @@ mod win_impl {
                 }
             }
             CMD_QUIT => {
+                close_startup_popup();
                 let quit_info = TRAY_CTX.with(|c| {
                     c.borrow_mut().as_mut().map(|ctx| {
                         let _ = ctx.state.active_job.kill_active();
@@ -308,7 +713,7 @@ mod win_impl {
         match msg {
             WM_TRAY_CALLBACK => {
                 let ev = (lparam as u32) & 0xFFFF;
-                if ev == WM_LBUTTONDBLCLK || ev == NIN_BALLOONUSERCLICK {
+                if ev == WM_LBUTTONDBLCLK {
                     handle_command(CMD_OPEN_ADMIN);
                 } else if ev == WM_RBUTTONUP {
                     show_context_menu(hwnd);
@@ -393,19 +798,6 @@ mod win_impl {
                 LoadIconW(null_mut(), IDI_APPLICATION)
             };
 
-            let lg_cx = GetSystemMetrics(SM_CXICON).max(32);
-            let lg_cy = GetSystemMetrics(SM_CYICON).max(32);
-            let balloon_icon = CreateIconFromResourceEx(
-                TRAY_ICON_PNG.as_ptr(),
-                TRAY_ICON_PNG.len() as u32,
-                1,
-                0x0003_0000,
-                lg_cx,
-                lg_cy,
-                0,
-            );
-            let has_balloon_icon = !balloon_icon.is_null();
-
             let current_mode = state.config_snapshot().approval_mode;
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -419,12 +811,7 @@ mod win_impl {
                 &format!("Muse Local Harness — {}", mode_label(current_mode)),
             );
             Shell_NotifyIconW(NIM_ADD, &nid);
-            show_startup_notification(
-                hwnd,
-                if has_balloon_icon { balloon_icon } else { hicon },
-                has_balloon_icon || is_custom,
-                &admin_url,
-            );
+            show_startup_popup(hinstance, &admin_url, hicon);
 
             TRAY_CTX.with(|c| {
                 *c.borrow_mut() = Some(TrayContext {
@@ -442,9 +829,7 @@ mod win_impl {
                 DispatchMessageW(&msg);
             }
 
-            if has_balloon_icon {
-                DestroyIcon(balloon_icon);
-            }
+            close_startup_popup();
             if is_custom {
                 DestroyIcon(hicon);
             }
