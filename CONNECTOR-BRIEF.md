@@ -27,8 +27,8 @@ When connected to both the official **Muse for Windows** desktop app and **Local
 | Desktop GUI apps, Roblox Studio screenshots, clipboard, notifications | **Muse Windows App** (`computer.*`, `screen.snap`, `clipboard.*`, `system.notify`) | **NEVER launch Git Bash or terminals via `computer.control`** — terminal windows are uncontrollable and leave orphan windows on the user's PC. |
 | Edit/create `.js`, `.bat`, `.ps1`, or repo-scoped code patches | **Local Harness** (`/api/direct/search_replace`, `/api/direct/replace_lines`, `/api/direct/write_file`, `/api/direct/upload`) | Muse Windows App blocks `.js`/script writes and edits. |
 | Repo-wide content grep, line-ranged code read | **Local Harness** (`/api/direct/search`, `/api/direct/read-lines`) | Muse Windows App `files.search` is filename/metadata only. |
-| Git (`status`, `diff`, `branch`, `commit`, `push`), `node -c`, tests | **Local Harness** (`/api/direct/run`) | Muse Windows App has no shell/command runner. |
-| Dev servers & live logs (`python -m http.server`, `rojo serve`) | **Local Harness** (`/api/direct/server/start`, `list`, `logs`, `stop`) | Runs inside Windows Job Objects; clean shutdown on Quit and 500-line stdout/stderr tails. |
+| Git (`status`, `diff`, `branch`, `commit`, `push`), `node -c`, quick tests (`< 45s`) | **Local Harness** (`/api/direct/run`) | Muse Windows App has no shell/command runner. |
+| Long commands (`> 45s` — renders, full builds, big test suites) & dev servers + logs | **Local Harness** (`/api/direct/server/start`, `list`, `logs`, `stop`) | Replies immediately and runs inside Windows Job Objects so Muse's 60s HTTP timeout won't interrupt the job; 500-line stdout/stderr tails. |
 | Per-project progress preference & handoff snapshot | **Local Harness** (`/api/project/progress`, `/api/handoff`, `/api/stuck/dismiss`) | Review diffs, accept/stage/commit, or revert inside `http://127.0.0.1:18791`. |
 
 ---
@@ -54,10 +54,10 @@ When connected to both the official **Muse for Windows** desktop app and **Local
   - `POST /api/direct/replace_lines` → `{ root, rel_path, start_line, end_line, new_content }` (1-indexed inclusive; preserves CRLF/LF)
   - `POST /api/direct/write_file` → `{ root, rel_path, content, reason?, async_approval?, approval_id? }`
   - `POST /api/direct/upload` → `{ root, rel_path, base64, reason?, async_approval?, approval_id? }` (max 16 MiB body)
-- **Commands & Managed Dev Servers:**
-  - `POST /api/direct/run` → `{ root, command, async_approval?, approval_id? }` (in `turbo` mode, non-destructive commands run immediately while `git push --force`, `git reset --hard`, and `git clean -f` always ask for human approval; returns `{ exit_code, timed_out, killed, duration_ms, output, stuck_detected, stuck_reason }`)
-  - `POST /api/direct/server/start` → `{ root, command, label?, async_approval?, approval_id? }`
-  - `GET` or `POST /api/direct/server/list` → `{ servers: [...] }`
+- **Commands, Background Jobs & Managed Dev Servers:**
+  - `POST /api/direct/run` → `{ root, command, async_approval?, approval_id? }` (best for quick commands `< 45s`; default timeout is `50s` so it fails cleanly before Muse's `60s` client timeout. In `turbo` mode, non-destructive commands run immediately while `git push --force`, `git reset --hard`, and `git clean -f` always ask for human approval; returns `{ exit_code, timed_out, killed, duration_ms, output, stuck_detected, stuck_reason }`)
+  - `POST /api/direct/server/start` → `{ root, command, label?, async_approval?, approval_id? }` (**recommended for any command that may exceed ~45s** — Blender renders, full builds, long test suites — as well as dev servers; returns immediately with `server_id` and runs until completion or stop)
+  - `GET` or `POST /api/direct/server/list` → `{ servers: [...] }` (check `running` and `exit_code`)
   - `POST /api/direct/server/logs` → `{ server_id, tail? }`
   - `POST /api/direct/server/stop` → `{ server_id }`
 - **External Reference Access (Strictly Read-Only Outside Project Roots + Copy Into Project):**

@@ -72,7 +72,7 @@ If you prefer not to use Tailscale, run `setup-hosts.ps1` in an **Administrator 
 - **System Tray icon:** Double-click to open the dashboard. Right-click to switch permission modes, stop running jobs/servers, or quit.
 - **Dashboard (`http://127.0.0.1:18791`):**
   - **Changes:** Review diffs file by file, approve/reject pending requests, stage (`Accept`), commit, or revert tracked changes.
-  - **Servers:** View running dev servers, live logs, recent commands, and stop servers cleanly.
+  - **Servers:** View running background jobs and dev servers (useful for renders, long builds, or local servers over ~45s), live logs, recent commands, and stop them cleanly.
   - **Projects:** Add/edit/remove allowed folders, check if a path moved, manage per-project progress logs, and control read-only external folders.
   - **Settings:** Choose **Muse** (blue, default) or **Rust** (orange) palette with **System / Light / Dark** theme, toggle read-only mode, edit allowed commands, adjust the stuck-loop threshold, copy the connector brief, or rotate credentials.
 - **Permission modes:**
