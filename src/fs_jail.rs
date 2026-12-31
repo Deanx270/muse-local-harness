@@ -276,7 +276,7 @@ pub fn display_clean_path(path: &Path) -> String {
     }
 }
 
-/// Resolve an external read-only reference path (e.g. `E:\Downloads\balls`), rejecting NUL bytes,
+/// Resolve an external read-only reference path (e.g. `C:\path\to\reference-folder`), rejecting NUL bytes,
 /// Windows device paths, reserved device names, and any path inside `harness_home` (`secrets.json`,
 /// `audit.log`, credentials). Returns the canonicalized path.
 pub fn resolve_external_read_path(

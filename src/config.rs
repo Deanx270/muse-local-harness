@@ -84,7 +84,7 @@ pub struct AppConfig {
     /// Never accepts 0.0.0.0 or public IPs; Admin Control Panel always stays strictly on 127.0.0.1.
     #[serde(default)]
     pub tailscale_bind_addr: Option<String>,
-    /// Optional extra allowed Host names for the Agent API (e.g. Tailscale MagicDNS FQDN `dean.tail37666f.ts.net`).
+    /// Optional extra allowed Host names for the Agent API (e.g. Tailscale MagicDNS FQDN `my-pc.tailnet.ts.net`).
     /// Rejects loopback/localhost/0.0.0.0 so surface isolation remains intact.
     #[serde(default)]
     pub extra_agent_hosts: Vec<String>,
@@ -511,14 +511,14 @@ mod tests {
     #[test]
     fn validates_extra_agent_hosts_for_magic_dns() {
         let ok = AppConfig {
-            extra_agent_hosts: vec!["dean.tail37666f.ts.net".to_string()],
+            extra_agent_hosts: vec!["my-pc.tailnet.ts.net".to_string()],
             ..Default::default()
         };
         assert!(ok.validate().is_ok());
         let allowed = ok.allowed_agent_host_headers();
-        assert!(allowed.contains(&"dean.tail37666f.ts.net".to_string()));
-        assert!(allowed.contains(&"dean.tail37666f.ts.net:443".to_string()));
-        assert!(allowed.contains(&"dean.tail37666f.ts.net:18790".to_string()));
+        assert!(allowed.contains(&"my-pc.tailnet.ts.net".to_string()));
+        assert!(allowed.contains(&"my-pc.tailnet.ts.net:443".to_string()));
+        assert!(allowed.contains(&"my-pc.tailnet.ts.net:18790".to_string()));
 
         for bad in ["127.0.0.1", "localhost", "0.0.0.0"] {
             let cfg = AppConfig {

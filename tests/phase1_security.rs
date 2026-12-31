@@ -209,7 +209,7 @@ async fn agent_login_cookie_auth_fs_read_and_non_leaking_rotation() {
 async fn agent_api_accepts_bearer_token_and_tailscale_host_header() {
     let (_home, _repo, state, _pw, bearer) = setup_test_state_with_tailscale(
         Some("100.64.1.2:18790"),
-        vec!["dean.tail37666f.ts.net".to_string()],
+        vec!["my-pc.tailnet.ts.net".to_string()],
     );
     let agent_app = agent::router(state.clone());
     let admin_app = admin::router(state);
@@ -218,9 +218,9 @@ async fn agent_api_accepts_bearer_token_and_tailscale_host_header() {
     for host in [
         "musebridge.local:18790",
         "100.64.1.2:18790",
-        "dean.tail37666f.ts.net",
-        "dean.tail37666f.ts.net:443",
-        "dean.tail37666f.ts.net:18790",
+        "my-pc.tailnet.ts.net",
+        "my-pc.tailnet.ts.net:443",
+        "my-pc.tailnet.ts.net:18790",
     ] {
         let req = Request::builder()
             .uri("/api/health")
