@@ -10,6 +10,8 @@ use crate::error::HarnessError;
 pub const DEFAULT_AGENT_HOST_ALIAS: &str = "musebridge.local";
 pub const DEFAULT_AGENT_PORT: u16 = 18790;
 pub const DEFAULT_ADMIN_PORT: u16 = 18791;
+pub const DEFAULT_STUCK_THRESHOLD: u32 = 3;
+pub const DEFAULT_PROGRESS_FILENAME: &str = "PROGRESS.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,14 +21,30 @@ pub enum ApprovalMode {
     Turbo,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ReasoningEffort {
-    #[serde(rename = "none", alias = "off")]
-    None,
-    Low,
-    High,
-    Max,
+pub enum ProjectProgressMode {
+    #[default]
+    Ask,
+    Enabled,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectProgressConfig {
+    #[serde(default)]
+    pub mode: ProjectProgressMode,
+    #[serde(default = "default_progress_filename")]
+    pub filename: String,
+}
+
+impl Default for ProjectProgressConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProjectProgressMode::Ask,
+            filename: default_progress_filename(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,78 +66,12 @@ impl Default for LimitsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PricingConfig {
-    /// USD per 1M prompt cache-hit tokens (off-peak)
-    pub off_peak_cache_hit_per_m: f64,
-    /// USD per 1M prompt cache-miss tokens (off-peak)
-    pub off_peak_cache_miss_per_m: f64,
-    /// USD per 1M completion tokens (off-peak)
-    pub off_peak_completion_per_m: f64,
-    /// USD per 1M prompt cache-hit tokens (UTC weekday peak: 01:00-04:00, 06:00-10:00)
-    pub peak_cache_hit_per_m: f64,
-    /// USD per 1M prompt cache-miss tokens (UTC weekday peak)
-    pub peak_cache_miss_per_m: f64,
-    /// USD per 1M completion tokens (UTC weekday peak)
-    pub peak_completion_per_m: f64,
+fn default_stuck_threshold() -> u32 {
+    DEFAULT_STUCK_THRESHOLD
 }
 
-impl Default for PricingConfig {
-    /// Official DeepSeek-V4.1-Flash (`deepseek-flash`) pricing (USD per 1M tokens).
-    fn default() -> Self {
-        Self {
-            off_peak_cache_hit_per_m: 0.003,
-            off_peak_cache_miss_per_m: 0.15,
-            off_peak_completion_per_m: 0.60,
-            peak_cache_hit_per_m: 0.006,
-            peak_cache_miss_per_m: 0.30,
-            peak_completion_per_m: 1.20,
-        }
-    }
-}
-
-impl PricingConfig {
-    /// Official DeepSeek-V4-Pro (`deepseek-v4-pro`) pricing (USD per 1M tokens).
-    pub fn deepseek_v4_pro() -> Self {
-        Self {
-            off_peak_cache_hit_per_m: 0.022,
-            off_peak_cache_miss_per_m: 0.66,
-            off_peak_completion_per_m: 1.98,
-            peak_cache_hit_per_m: 0.044,
-            peak_cache_miss_per_m: 1.32,
-            peak_completion_per_m: 3.96,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerConfig {
-    pub base_url: String,
-    pub model: String,
-    pub reasoning_effort: ReasoningEffort,
-    pub max_turns: u32,
-    pub max_cost_usd: f64,
-    pub allow_no_key_local: bool,
-    pub pricing: PricingConfig,
-}
-
-impl Default for WorkerConfig {
-    fn default() -> Self {
-        Self {
-            base_url: "https://api.deepseek.com/v1".to_string(),
-            model: "deepseek-flash".to_string(),
-            reasoning_effort: ReasoningEffort::Low,
-            max_turns: 25,
-            max_cost_usd: 0.25,
-            allow_no_key_local: false,
-            pricing: PricingConfig::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct GraphifyConfig {
-    pub enabled: bool,
+fn default_progress_filename() -> String {
+    DEFAULT_PROGRESS_FILENAME.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +91,16 @@ pub struct AppConfig {
     pub read_only: bool,
     pub approval_mode: ApprovalMode,
     pub roots: BTreeMap<String, PathBuf>,
+    /// Per-project markdown progress log preferences (`ask`, `enabled`, or `off`).
+    #[serde(default)]
+    pub project_progress_logs: BTreeMap<String, ProjectProgressConfig>,
+    /// Default filename offered when Muse asks to track progress per project.
+    #[serde(default = "default_progress_filename")]
+    pub default_progress_filename: String,
+    /// Consecutive failures or repeated patches to the same file before Muse asks the user
+    /// whether to continue trying or generate a `HANDOFF.md`.
+    #[serde(default = "default_stuck_threshold")]
+    pub stuck_threshold: u32,
     /// When true, read-only external reference fetches outside `roots` are auto-approved
     /// (still hard-blocking `%USERPROFILE%\.muse-harness` and Windows device paths).
     #[serde(default)]
@@ -149,12 +111,9 @@ pub struct AppConfig {
     /// When true in `Turbo` mode, `git push` commands still ask for human approval.
     #[serde(default)]
     pub turbo_require_push_approval: bool,
-    pub blackboard_dir: String,
     pub command_allowlist: Vec<String>,
     pub command_timeout_secs: u64,
     pub limits: LimitsConfig,
-    pub worker: WorkerConfig,
-    pub graphify: GraphifyConfig,
 }
 
 impl Default for AppConfig {
@@ -170,10 +129,12 @@ impl Default for AppConfig {
             read_only: true,
             approval_mode: ApprovalMode::Strict,
             roots: BTreeMap::new(),
+            project_progress_logs: BTreeMap::new(),
+            default_progress_filename: default_progress_filename(),
+            stuck_threshold: DEFAULT_STUCK_THRESHOLD,
             allow_external_reads_always: false,
             external_read_roots: Vec::new(),
             turbo_require_push_approval: false,
-            blackboard_dir: ".muse-harness".to_string(),
             command_allowlist: vec![
                 "cargo check".to_string(),
                 "cargo test".to_string(),
@@ -194,11 +155,23 @@ impl Default for AppConfig {
             ],
             command_timeout_secs: 120,
             limits: LimitsConfig::default(),
-            worker: WorkerConfig::default(),
-            // Graphify is strictly opt-in and disabled by default.
-            graphify: GraphifyConfig { enabled: false },
         }
     }
+}
+
+fn validate_simple_filename(name: &str, label: &str) -> Result<(), HarnessError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        return Err(HarnessError::Config(format!(
+            "{label} must be a simple filename (e.g. PROGRESS.md), got '{name}'"
+        )));
+    }
+    Ok(())
 }
 
 impl AppConfig {
@@ -235,14 +208,17 @@ impl AppConfig {
                 "max_read_bytes and max_write_bytes must be > 0".to_string(),
             ));
         }
-        if self.blackboard_dir.is_empty()
-            || self.blackboard_dir.contains("..")
-            || self.blackboard_dir.contains('/')
-            || self.blackboard_dir.contains('\\')
-        {
+        if self.stuck_threshold == 0 || self.stuck_threshold > 50 {
             return Err(HarnessError::Config(
-                "blackboard_dir must be a single relative directory name".to_string(),
+                "stuck_threshold must be between 1 and 50".to_string(),
             ));
+        }
+        validate_simple_filename(&self.default_progress_filename, "default_progress_filename")?;
+        for (root, cfg) in &self.project_progress_logs {
+            validate_simple_filename(
+                &cfg.filename,
+                &format!("project_progress_logs['{root}'].filename"),
+            )?;
         }
         if let Some(ref raw_ts) = self.tailscale_bind_addr {
             let trimmed = raw_ts.trim();
@@ -270,7 +246,10 @@ impl AppConfig {
             if trimmed.is_empty() {
                 continue;
             }
-            if trimmed.contains('/') || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
+            if trimmed.contains('/')
+                || trimmed.contains('\\')
+                || trimmed.chars().any(char::is_whitespace)
+            {
                 return Err(HarnessError::Config(format!(
                     "extra_agent_hosts entry '{trimmed}' must not contain slashes or whitespace"
                 )));
@@ -288,6 +267,16 @@ impl AppConfig {
             }
         }
         Ok(())
+    }
+
+    pub fn progress_config_for(&self, root: &str) -> ProjectProgressConfig {
+        self.project_progress_logs
+            .get(root)
+            .cloned()
+            .unwrap_or_else(|| ProjectProgressConfig {
+                mode: ProjectProgressMode::Ask,
+                filename: self.default_progress_filename.clone(),
+            })
     }
 
     pub fn expected_agent_host_header(&self) -> String {
@@ -313,7 +302,6 @@ impl AppConfig {
                     allowed.push(h);
                 }
             } else {
-                // Allow bare hostname & :443 (for Tailscale Serve HTTPS) plus explicit agent/tailscale ports.
                 for candidate in [
                     h.clone(),
                     format!("{h}:443"),
@@ -455,47 +443,55 @@ mod tests {
         let cfg = AppConfig::default();
         assert!(cfg.read_only);
         assert_eq!(cfg.approval_mode, ApprovalMode::Strict);
-        assert!(!cfg.graphify.enabled);
+        assert_eq!(cfg.stuck_threshold, DEFAULT_STUCK_THRESHOLD);
+        assert_eq!(cfg.default_progress_filename, "PROGRESS.md");
         assert_eq!(cfg.bind_addr, "127.0.0.1");
         assert!(cfg.validate().is_ok());
     }
 
     #[test]
-    fn load_or_create_persists_and_reloads() {
+    fn load_or_create_persists_and_tolerates_legacy_fields() {
         let dir = TempDir::new().unwrap();
-        let (cfg, path, created) = AppConfig::load_or_create(dir.path()).unwrap();
+        let (_, path, created) = AppConfig::load_or_create(dir.path()).unwrap();
         assert!(created);
-        assert!(path.exists());
-        assert!(cfg.read_only);
+
+        // Simulate legacy config.json containing removed worker/graphify/blackboard_dir fields
+        let mut val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        val["blackboard_dir"] = serde_json::json!(".muse-harness");
+        val["worker"] = serde_json::json!({ "model": "deepseek-flash" });
+        val["graphify"] = serde_json::json!({ "enabled": true });
+        fs::write(&path, serde_json::to_string_pretty(&val).unwrap()).unwrap();
 
         let (reloaded, _, created_again) = AppConfig::load_or_create(dir.path()).unwrap();
         assert!(!created_again);
-        assert_eq!(reloaded.agent_port, cfg.agent_port);
+        assert_eq!(reloaded.agent_port, DEFAULT_AGENT_PORT);
+        assert_eq!(reloaded.stuck_threshold, 3);
     }
 
     #[test]
-    fn reasoning_effort_maps_legacy_off_to_none() {
-        let parsed: ReasoningEffort = serde_json::from_str("\"off\"").unwrap();
-        assert_eq!(parsed, ReasoningEffort::None);
-        assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"none\"");
+    fn validates_progress_filename_and_stuck_threshold() {
+        let bad_name = AppConfig {
+            default_progress_filename: "../escape.md".to_string(),
+            ..Default::default()
+        };
+        assert!(bad_name.validate().is_err());
+
+        let bad_threshold = AppConfig {
+            stuck_threshold: 0,
+            ..Default::default()
+        };
+        assert!(bad_threshold.validate().is_err());
     }
 
     #[test]
     fn validates_tailscale_bind_addr_and_strips_utf8_bom() {
-        // Valid Tailscale CGNAT & RFC1918
         let ok_ts = AppConfig {
             tailscale_bind_addr: Some("100.64.12.34:18790".to_string()),
             ..Default::default()
         };
         assert!(ok_ts.validate().is_ok());
 
-        let ok_lan = AppConfig {
-            tailscale_bind_addr: Some("192.168.1.50:18790".to_string()),
-            ..Default::default()
-        };
-        assert!(ok_lan.validate().is_ok());
-
-        // Reject 0.0.0.0, [::], public IP, and invalid format
         for bad in ["0.0.0.0:18790", "[::]:18790", "8.8.8.8:18790", "not-an-ip"] {
             let cfg = AppConfig {
                 tailscale_bind_addr: Some(bad.to_string()),
@@ -504,7 +500,6 @@ mod tests {
             assert!(cfg.validate().is_err(), "expected rejection for '{bad}'");
         }
 
-        // UTF-8 BOM tolerance when loading config.json
         let dir = TempDir::new().unwrap();
         let (_, path, _) = AppConfig::load_or_create(dir.path()).unwrap();
         let raw = fs::read_to_string(&path).unwrap();

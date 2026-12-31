@@ -465,17 +465,17 @@ pub async fn run_command_in_dir(
     })
 }
 
-/// Capture `git status --short` and `git diff` inside `repo_dir`, excluding `blackboard_dir`
-/// (e.g. `.muse-harness/`) so Muse reviews source code changes rather than harness metadata.
-pub async fn capture_git_diff(
-    repo_dir: &Path,
-    blackboard_dir: &str,
-    max_tail_lines: usize,
-) -> String {
-    let status_cmd = format!("git status --short -- . \":!{blackboard_dir}\"");
-    let diff_cmd = format!("git diff -- . \":!{blackboard_dir}\"");
-    let status = run_command_in_dir(repo_dir, &status_cmd, 15, max_tail_lines, None).await;
-    let diff = run_command_in_dir(repo_dir, &diff_cmd, 20, max_tail_lines.max(400), None).await;
+/// Capture `git status --short` and `git diff` inside `repo_dir`.
+pub async fn capture_git_diff(repo_dir: &Path, max_tail_lines: usize) -> String {
+    let status = run_command_in_dir(repo_dir, "git status --short", 15, max_tail_lines, None).await;
+    let diff = run_command_in_dir(
+        repo_dir,
+        "git diff",
+        20,
+        max_tail_lines.max(400),
+        None,
+    )
+    .await;
 
     let mut out = String::new();
     match status {
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn capture_git_diff_excludes_blackboard_dir() {
+    async fn capture_git_diff_reports_modified_files() {
         let dir = TempDir::new().unwrap();
         std::process::Command::new("git")
             .arg("init")
@@ -615,17 +615,8 @@ mod tests {
             .unwrap();
 
         std::fs::write(dir.path().join("src.txt"), "v2\n").unwrap();
-        std::fs::create_dir_all(dir.path().join(".muse-harness")).unwrap();
-        std::fs::write(
-            dir.path().join(".muse-harness/WORKER_BRIEF.md"),
-            "harness metadata\n",
-        )
-        .unwrap();
-
-        let captured = capture_git_diff(dir.path(), ".muse-harness", 150).await;
+        let captured = capture_git_diff(dir.path(), 150).await;
         assert!(captured.contains("src.txt"));
         assert!(captured.contains("+v2"));
-        assert!(!captured.contains(".muse-harness"));
-        assert!(!captured.contains("WORKER_BRIEF.md"));
     }
 }

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header;
 use axum::middleware;
 use axum::response::{Html, IntoResponse};
@@ -11,35 +11,49 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::config::{ApprovalMode, ReasoningEffort};
+use crate::config::{ApprovalMode, ProjectProgressConfig};
 use crate::error::HarnessError;
-use crate::escalation::{generate_escalation_brief, should_escalate_3_strike};
 use crate::fs_jail::{display_clean_path, resolve_external_read_path, FsJail};
-use crate::graphify::maybe_update_graphify;
-use crate::runner::{capture_git_diff, run_command_in_dir};
+use crate::runner::capture_git_diff;
 use crate::server::host_guard::require_admin_host;
 use crate::state::AppState;
-use crate::tasks::TaskStatus;
-use crate::worker::is_graphify_on_path;
-use crate::worker::tools::reject_blackboard_bypass;
+use crate::tasks::compile_handoff_markdown;
 
 const ADMIN_HTML: &str = include_str!("../ui/admin.html");
-const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+const CONNECTOR_BRIEF_MD: &str = include_str!("../../CONNECTOR-BRIEF.md");
+const LOGO_MUSE_LIGHT_PNG: &[u8] = include_bytes!("../../assets/logo-muse-light.png");
+const LOGO_MUSE_DARK_PNG: &[u8] = include_bytes!("../../assets/logo-muse-dark.png");
+const LOGO_RUST_DARK_PNG: &[u8] = include_bytes!("../../assets/logo.png");
 
-async fn serve_logo() -> impl IntoResponse {
+fn serve_png(bytes: &'static [u8]) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "image/png"),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
-        APP_LOGO_PNG,
+        bytes,
     )
+}
+
+async fn serve_muse_dark_logo() -> impl IntoResponse {
+    serve_png(LOGO_MUSE_DARK_PNG)
+}
+
+async fn serve_muse_light_logo() -> impl IntoResponse {
+    serve_png(LOGO_MUSE_LIGHT_PNG)
+}
+
+async fn serve_rust_dark_logo() -> impl IntoResponse {
+    serve_png(LOGO_RUST_DARK_PNG)
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/favicon.ico", get(serve_logo))
-        .route("/assets/logo.png", get(serve_logo))
+        .route("/favicon.ico", get(serve_muse_dark_logo))
+        .route("/assets/logo.png", get(serve_muse_dark_logo))
+        .route("/assets/logo-muse-light.png", get(serve_muse_light_logo))
+        .route("/assets/logo-muse-dark.png", get(serve_muse_dark_logo))
+        .route("/assets/logo-rust-dark.png", get(serve_rust_dark_logo))
         .route("/", get(get_admin_home))
         .route("/api/admin/status", get(api_admin_status))
         .route("/api/admin/settings", post(api_admin_update_settings))
@@ -51,17 +65,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/git-accept", post(api_admin_git_accept))
         .route("/api/admin/git-commit", post(api_admin_git_commit))
         .route("/api/admin/git-revert", post(api_admin_git_revert))
-        .route(
-            "/api/admin/secrets/worker-key",
-            post(api_admin_update_worker_key),
-        )
         .route("/api/admin/approvals", get(api_admin_approvals))
         .route("/api/admin/approvals/{id}/decide", post(api_admin_decide))
-        .route("/api/admin/tasks", get(api_admin_tasks))
+        .route("/api/admin/servers", get(api_admin_servers))
+        .route("/api/admin/servers/{id}/logs", get(api_admin_server_logs))
+        .route("/api/admin/servers/{id}/stop", post(api_admin_server_stop))
+        .route("/api/admin/runs", get(api_admin_runs))
         .route(
-            "/api/admin/tasks/{id}/complete-manual",
-            post(api_admin_complete_manual),
+            "/api/admin/stuck/{root}/dismiss",
+            post(api_admin_stuck_dismiss),
         )
+        .route("/api/admin/handoff", post(api_admin_handoff))
+        .route("/api/admin/connector-brief", get(api_admin_connector_brief))
         .route("/api/admin/kill", post(api_admin_kill))
         .route("/api/admin/audit", get(api_admin_audit))
         .route(
@@ -79,58 +94,61 @@ async fn get_admin_home() -> Html<&'static str> {
     Html(ADMIN_HTML)
 }
 
+async fn api_admin_connector_brief() -> Json<serde_json::Value> {
+    Json(json!({ "content": CONNECTOR_BRIEF_MD }))
+}
+
 async fn api_admin_status(State(state): State<AppState>) -> Json<serde_json::Value> {
     let cfg = state.config_snapshot();
-    let masked_key = state
-        .secrets
-        .read()
-        .expect("secrets rwlock poisoned")
-        .masked_worker_api_key();
     let dns_warning = state
         .dns_warning
         .read()
         .expect("dns warning lock poisoned")
         .clone();
 
+    let mut root_health = BTreeMap::new();
+    let mut progress_logs = BTreeMap::new();
+    for (name, path) in &cfg.roots {
+        root_health.insert(name.clone(), path.is_dir());
+        progress_logs.insert(name.clone(), cfg.progress_config_for(name));
+    }
+
+    let active_servers_count = state
+        .bg_servers
+        .list()
+        .into_iter()
+        .filter(|s| s.running)
+        .count();
+
+    let connector_https_url = cfg
+        .extra_agent_hosts
+        .iter()
+        .find(|h| !h.trim().is_empty())
+        .map(|h| format!("https://{}", h.trim()));
+
     Json(json!({
         "status": "ok",
         "surface": "admin",
-        "execution_mode": state.execution_mode(),
         "read_only": cfg.read_only,
         "approval_mode": cfg.approval_mode,
         "agent_url": format!("http://{}:{}", cfg.agent_host_alias, cfg.agent_port),
+        "connector_https_url": connector_https_url,
         "tailscale_bind_addr": cfg.tailscale_bind_addr,
         "extra_agent_hosts": cfg.extra_agent_hosts,
         "admin_url": format!("http://127.0.0.1:{}", cfg.admin_port),
         "roots": cfg.roots,
+        "root_health": root_health,
+        "project_progress_logs": progress_logs,
+        "default_progress_filename": cfg.default_progress_filename,
+        "stuck_threshold": cfg.stuck_threshold,
+        "stuck_roots": state.tasks.stuck_roots(),
+        "active_servers_count": active_servers_count,
         "allow_external_reads_always": cfg.allow_external_reads_always,
         "external_read_roots": cfg.external_read_roots,
         "turbo_require_push_approval": cfg.turbo_require_push_approval,
         "command_allowlist": cfg.command_allowlist,
-        "graphify_enabled": cfg.graphify.enabled,
-        "graphify_on_path": is_graphify_on_path(),
-        "worker": {
-            "base_url": cfg.worker.base_url,
-            "model": cfg.worker.model,
-            "reasoning_effort": cfg.worker.reasoning_effort,
-            "max_turns": cfg.worker.max_turns,
-            "max_cost_usd": cfg.worker.max_cost_usd,
-            "allow_no_key_local": cfg.worker.allow_no_key_local,
-        },
-        "worker_api_key_configured": masked_key.is_some(),
-        "worker_api_key_masked": masked_key,
         "dns_warning": dns_warning,
     }))
-}
-
-#[derive(Deserialize)]
-struct WorkerSettingsPatch {
-    base_url: Option<String>,
-    model: Option<String>,
-    reasoning_effort: Option<ReasoningEffort>,
-    max_turns: Option<u32>,
-    max_cost_usd: Option<f64>,
-    allow_no_key_local: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -140,12 +158,13 @@ struct UpdateSettingsRequest {
     tailscale_bind_addr: Option<String>,
     extra_agent_hosts: Option<Vec<String>>,
     roots: Option<BTreeMap<String, PathBuf>>,
+    project_progress_logs: Option<BTreeMap<String, ProjectProgressConfig>>,
+    default_progress_filename: Option<String>,
+    stuck_threshold: Option<u32>,
     allow_external_reads_always: Option<bool>,
     external_read_roots: Option<Vec<PathBuf>>,
     turbo_require_push_approval: Option<bool>,
     command_allowlist: Option<Vec<String>>,
-    graphify_enabled: Option<bool>,
-    worker: Option<WorkerSettingsPatch>,
 }
 
 async fn api_admin_update_settings(
@@ -179,6 +198,19 @@ async fn api_admin_update_settings(
         }
         if let Some(roots) = req.roots {
             candidate.roots = roots;
+            // Drop stale progress settings for removed roots
+            candidate
+                .project_progress_logs
+                .retain(|k, _| candidate.roots.contains_key(k));
+        }
+        if let Some(logs) = req.project_progress_logs {
+            candidate.project_progress_logs = logs;
+        }
+        if let Some(fname) = req.default_progress_filename {
+            candidate.default_progress_filename = fname.trim().to_string();
+        }
+        if let Some(threshold) = req.stuck_threshold {
+            candidate.stuck_threshold = threshold;
         }
         if let Some(ext_always) = req.allow_external_reads_always {
             candidate.allow_external_reads_always = ext_always;
@@ -195,29 +227,6 @@ async fn api_admin_update_settings(
         if let Some(allowlist) = req.command_allowlist {
             candidate.command_allowlist = allowlist;
         }
-        if let Some(ge) = req.graphify_enabled {
-            candidate.graphify.enabled = ge;
-        }
-        if let Some(w) = req.worker {
-            if let Some(url) = w.base_url {
-                candidate.worker.base_url = url;
-            }
-            if let Some(m) = w.model {
-                candidate.worker.model = m;
-            }
-            if let Some(eff) = w.reasoning_effort {
-                candidate.worker.reasoning_effort = eff;
-            }
-            if let Some(mt) = w.max_turns {
-                candidate.worker.max_turns = mt;
-            }
-            if let Some(mc) = w.max_cost_usd {
-                candidate.worker.max_cost_usd = mc;
-            }
-            if let Some(nokey) = w.allow_no_key_local {
-                candidate.worker.allow_no_key_local = nokey;
-            }
-        }
 
         candidate.save(&state.config_path)?;
         *cfg = candidate.clone();
@@ -232,47 +241,12 @@ async fn api_admin_update_settings(
         json!({
             "read_only": updated_cfg.read_only,
             "approval_mode": updated_cfg.approval_mode,
-            "graphify_enabled": updated_cfg.graphify.enabled,
+            "stuck_threshold": updated_cfg.stuck_threshold,
             "roots": updated_cfg.roots.keys().collect::<Vec<_>>(),
         }),
     );
 
     Ok(Json(json!({ "status": "ok" })))
-}
-
-#[derive(Deserialize)]
-struct UpdateWorkerKeyRequest {
-    api_key: Option<String>,
-}
-
-async fn api_admin_update_worker_key(
-    State(state): State<AppState>,
-    Json(req): Json<UpdateWorkerKeyRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let masked = {
-        let mut secrets = state.secrets.write().expect("secrets rwlock poisoned");
-        secrets.worker_api_key = req
-            .api_key
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
-        secrets.save(&state.secrets_path)?;
-        state.audit.update_known_secrets(secrets.redactable_secrets());
-        secrets.masked_worker_api_key()
-    };
-
-    state.audit.log(
-        "worker_api_key_updated",
-        "admin",
-        "human-operator",
-        "ok",
-        json!({ "configured": masked.is_some() }),
-    );
-
-    Ok(Json(json!({
-        "status": "ok",
-        "configured": masked.is_some(),
-        "masked": masked,
-    })))
 }
 
 #[derive(Deserialize)]
@@ -311,8 +285,8 @@ struct GitReviewQuery {
     root: String,
 }
 
-async fn run_git_args(
-    repo_dir: &std::path::Path,
+pub(crate) async fn run_git_args(
+    repo_dir: &Path,
     args: &[&str],
 ) -> Result<std::process::Output, HarnessError> {
     let mut cmd = tokio::process::Command::new("git");
@@ -331,21 +305,20 @@ async fn run_git_args(
         .map_err(|e| HarnessError::Internal(format!("failed to invoke git: {e}")))
 }
 
+async fn current_git_branch(repo_dir: &Path) -> String {
+    match run_git_args(repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => "(unknown)".to_string(),
+    }
+}
+
 async fn api_admin_git_review(
     State(state): State<AppState>,
     Query(q): Query<GitReviewQuery>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
     let repo_dir = state.fs_jail().canonical_root(&q.root)?;
+    let branch = current_git_branch(&repo_dir).await;
 
-    let branch_out = run_git_args(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    let branch = if branch_out.status.success() {
-        String::from_utf8_lossy(&branch_out.stdout).trim().to_string()
-    } else {
-        "(unknown)".to_string()
-    };
-
-    let exclude_spec = format!(":(exclude){}", cfg.blackboard_dir);
     let status_out = run_git_args(
         &repo_dir,
         &[
@@ -355,9 +328,6 @@ async fn api_admin_git_review(
             "--porcelain=v1",
             "--no-renames",
             "-uall",
-            "--",
-            ".",
-            &exclude_spec,
         ],
     )
     .await?;
@@ -370,30 +340,11 @@ async fn api_admin_git_review(
 
     let mut diff_out = run_git_args(
         &repo_dir,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "HEAD",
-            "--",
-            ".",
-            &exclude_spec,
-        ],
+        &["-c", "core.quotePath=false", "diff", "HEAD"],
     )
     .await?;
     if !diff_out.status.success() {
-        diff_out = run_git_args(
-            &repo_dir,
-            &[
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--",
-                ".",
-                &exclude_spec,
-            ],
-        )
-        .await?;
+        diff_out = run_git_args(&repo_dir, &["-c", "core.quotePath=false", "diff"]).await?;
     }
     let full_diff = String::from_utf8_lossy(&diff_out.stdout);
     let diff_by_file = split_unified_git_diff_by_file(&full_diff);
@@ -456,11 +407,9 @@ async fn api_admin_git_revert(
     State(state): State<AppState>,
     Json(req): Json<GitRevertRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
     let repo_dir = state.fs_jail().canonical_root(&req.root)?;
 
     let target_label = if let Some(ref rp) = req.rel_path {
-        reject_blackboard_bypass(&cfg.blackboard_dir, rp)?;
         let clean = FsJail::sanitize_rel_path(rp)?;
         if clean.as_os_str().is_empty() {
             return Err(HarnessError::BadRequest(
@@ -519,11 +468,9 @@ async fn api_admin_git_accept(
     State(state): State<AppState>,
     Json(req): Json<GitAcceptRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
     let repo_dir = state.fs_jail().canonical_root(&req.root)?;
 
     let accepted_label = if let Some(ref rp) = req.rel_path {
-        reject_blackboard_bypass(&cfg.blackboard_dir, rp)?;
         let clean = FsJail::sanitize_rel_path(rp)?;
         if clean.as_os_str().is_empty() {
             return Err(HarnessError::BadRequest(
@@ -541,8 +488,7 @@ async fn api_admin_git_accept(
         }
         norm
     } else {
-        let exclude_spec = format!(":(exclude){}", cfg.blackboard_dir);
-        let out = run_git_args(&repo_dir, &["add", "--", ".", &exclude_spec]).await?;
+        let out = run_git_args(&repo_dir, &["add", "--", "."]).await?;
         if !out.status.success() {
             return Err(HarnessError::BadRequest(format!(
                 "git add failed: {}",
@@ -624,7 +570,7 @@ struct DecideRequest {
 
 async fn api_admin_decide(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(req): Json<DecideRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
     let item = state.approvals.decide(&id, req.approved, req.note.clone())?;
@@ -642,7 +588,7 @@ async fn api_admin_decide(
         {
             match scope_applied {
                 "always_folder" => {
-                    let p = std::path::Path::new(source_path);
+                    let p = Path::new(source_path);
                     let folder = if p.is_dir() {
                         p.to_path_buf()
                     } else {
@@ -679,7 +625,6 @@ async fn api_admin_decide(
                     if cfg.read_only {
                         return Err(HarnessError::ReadOnly);
                     }
-                    reject_blackboard_bypass(&cfg.blackboard_dir, drp)?;
                     let canonical = resolve_external_read_path(source_path, &state.home_dir)?;
                     let meta = std::fs::metadata(&canonical)?;
                     if !meta.is_file() {
@@ -729,139 +674,127 @@ async fn api_admin_decide(
     Ok(Json(json!({ "approval": item, "executed_copy": executed_copy })))
 }
 
-async fn api_admin_tasks(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({ "tasks": state.tasks.list() }))
+async fn api_admin_servers(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "servers": state.bg_servers.list() }))
 }
 
 #[derive(Deserialize)]
-struct CompleteManualRequest {
-    notes: Option<String>,
+struct ServerLogsQuery {
+    tail: Option<usize>,
 }
 
-async fn api_admin_complete_manual(
+async fn api_admin_server_logs(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<CompleteManualRequest>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<ServerLogsQuery>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    let task = state
-        .tasks
-        .get(&id)
-        .ok_or_else(|| HarnessError::NotFound(format!("task '{id}' not found")))?;
-    if task.status == TaskStatus::Escalated3Strike {
-        return Err(HarnessError::Forbidden(
-            "Task is frozen by the 3-strike circuit breaker (ESCALATED_3_STRIKE); inspect ESCALATION.md".to_string(),
-        ));
-    }
-    if task.status != TaskStatus::WaitingManualHandoff && task.status != TaskStatus::Failed {
-        return Err(HarnessError::BadRequest(format!(
-            "task '{id}' is not waiting for manual handoff (status={:?})",
-            task.status
-        )));
-    }
+    let tail = q.tail.unwrap_or(150).min(500);
+    let logs = state.bg_servers.logs(&id, tail)?;
+    Ok(Json(json!(logs)))
+}
 
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let repo_dir = jail.canonical_root(&task.root)?;
-
-    let mut verify_output_str = None;
-    let mut verify_ok = true;
-    if let Some(ref cmd) = task.verify_command {
-        if !cmd.trim().is_empty() {
-            let out = run_command_in_dir(
-                &repo_dir,
-                cmd,
-                cfg.command_timeout_secs,
-                cfg.limits.max_output_tail_lines,
-                Some(&state.active_job),
-            )
-            .await?;
-            verify_ok = out.succeeded();
-            verify_output_str = Some(format!(
-                "command: {}\nexit_code: {:?}\ntimed_out: {}\n{}",
-                out.command,
-                out.exit_code,
-                out.timed_out,
-                out.combined_tail()
-            ));
-        }
-    }
-
-    if verify_ok {
-        let _ = maybe_update_graphify(&cfg, &repo_dir, Some(&state.active_job)).await;
-    }
-
-    let diff = capture_git_diff(
-        &repo_dir,
-        &cfg.blackboard_dir,
-        cfg.limits.max_output_tail_lines,
-    )
-    .await;
-
-    let updated = state.tasks.update(&id, |rec| {
-        rec.human_notes = req.notes.clone();
-        rec.git_diff = Some(diff.clone());
-        rec.verify_output = verify_output_str.clone();
-        if verify_ok {
-            rec.status = TaskStatus::Completed;
-            rec.consecutive_failures = 0;
-            rec.summary = Some(
-                req.notes
-                    .clone()
-                    .unwrap_or_else(|| "Manual handoff completed and diff captured.".to_string()),
-            );
-        } else {
-            let cmd_label = rec.verify_command.clone().unwrap_or_default();
-            if rec.last_failed_command.as_deref() == Some(cmd_label.as_str()) {
-                rec.consecutive_failures += 1;
-            } else {
-                rec.last_failed_command = Some(cmd_label);
-                rec.consecutive_failures = 1;
-            }
-            if let Some(ref vo) = verify_output_str {
-                rec.recent_failures.push(vo.clone());
-            }
-            rec.status = TaskStatus::Failed;
-            rec.summary = Some("Manual handoff verification failed.".to_string());
-        }
-    })?;
-
-    let final_task = if let Some(trigger_reason) = should_escalate_3_strike(&updated) {
-        let (esc_path, esc_md) =
-            generate_escalation_brief(&jail, &cfg, &updated, &repo_dir, &trigger_reason, &diff)?;
-        let frozen = state.tasks.update(&id, |rec| {
-            rec.tier = 3;
-            rec.status = TaskStatus::Escalated3Strike;
-            rec.escalation_path = Some(esc_path.clone());
-            rec.escalation_content = Some(esc_md.clone());
-            rec.summary = Some(format!("ESCALATED (3-Strike): {trigger_reason}"));
-        })?;
-        state.audit.log(
-            "three_strike_escalation",
-            "admin",
-            "system",
-            "escalated",
-            json!({ "task_id": id, "tier": 3, "reason": trigger_reason, "escalation_path": esc_path }),
-        );
-        frozen
-    } else {
-        updated
-    };
-
+async fn api_admin_server_stop(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let summary = state.bg_servers.stop(&id)?;
     state.audit.log(
-        "manual_handoff_completed",
+        "admin_server_stop",
         "admin",
         "human-operator",
-        if verify_ok { "ok" } else { "verify_failed" },
-        json!({ "task_id": id, "root": final_task.root, "status": final_task.status }),
+        "ok",
+        json!({ "server_id": summary.server_id, "root": summary.root }),
+    );
+    Ok(Json(json!(summary)))
+}
+
+#[derive(Deserialize)]
+struct RunsQuery {
+    limit: Option<usize>,
+}
+
+async fn api_admin_runs(
+    State(state): State<AppState>,
+    Query(q): Query<RunsQuery>,
+) -> Json<serde_json::Value> {
+    let limit = q.limit.unwrap_or(20).min(50);
+    Json(json!({ "runs": state.tasks.recent_runs(limit) }))
+}
+
+async fn api_admin_stuck_dismiss(
+    State(state): State<AppState>,
+    AxumPath(root): AxumPath<String>,
+) -> Json<serde_json::Value> {
+    state.tasks.dismiss_root(&root);
+    state.audit.log(
+        "stuck_prompt_dismissed",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "root": root }),
+    );
+    Json(json!({ "status": "ok", "root": root }))
+}
+
+#[derive(Deserialize)]
+struct HandoffRequest {
+    root: String,
+    goal: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    write_to_file: bool,
+}
+
+async fn api_admin_handoff(
+    State(state): State<AppState>,
+    Json(req): Json<HandoffRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let cfg = state.config_snapshot();
+    let jail = state.fs_jail();
+    let repo_dir = jail.canonical_root(&req.root)?;
+    let branch = current_git_branch(&repo_dir).await;
+    let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
+    let loop_state = state.tasks.snapshot_root(&req.root);
+    let md = compile_handoff_markdown(
+        &req.root,
+        &repo_dir,
+        &branch,
+        req.goal.as_deref(),
+        req.notes.as_deref(),
+        &loop_state,
+        &diff,
     );
 
-    Ok(Json(json!({ "task": final_task })))
+    let mut written_path: Option<String> = None;
+    if req.write_to_file {
+        if cfg.read_only {
+            return Err(HarnessError::ReadOnly);
+        }
+        jail.atomic_write(&req.root, "HANDOFF.md", md.as_bytes(), cfg.read_only)?;
+        written_path = Some("HANDOFF.md".to_string());
+    }
+
+    state.audit.log(
+        "admin_handoff_generated",
+        "admin",
+        "human-operator",
+        "ok",
+        json!({ "root": req.root, "written_path": written_path }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "branch": branch,
+        "written_path": written_path,
+        "markdown": md,
+    })))
 }
 
 async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value> {
     let killed_process = state.active_job.kill_active();
     let stopped_servers = state.bg_servers.stop_all();
-    let killed_tasks = state.tasks.kill_active_tasks();
+    state.tasks.clear_all_loops();
     state
         .approvals
         .cancel_all_pending("Killed by Human Admin kill switch");
@@ -874,7 +807,6 @@ async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value
         json!({
             "killed_process": killed_process,
             "stopped_servers": stopped_servers,
-            "killed_tasks": killed_tasks,
         }),
     );
 
@@ -882,7 +814,6 @@ async fn api_admin_kill(State(state): State<AppState>) -> Json<serde_json::Value
         "status": "killed",
         "killed_process": killed_process,
         "stopped_servers": stopped_servers,
-        "killed_tasks": killed_tasks,
     }))
 }
 
@@ -900,9 +831,9 @@ async fn api_admin_audit(
     Ok(Json(json!({ "events": events })))
 }
 
-/// Non-leaking credential rotation: rotates the Argon2id password hash & signing key on disk,
-/// revokes all active Agent sessions, and writes the new credentials ONLY to a local file in
-/// `%USERPROFILE%\.muse-harness\rotated-credentials.txt` (never returned in HTTP responses).
+/// Non-leaking credential rotation: rotates the Argon2id password hash, signing key, and
+/// connector bearer token on disk, revokes active Agent sessions, and writes new credentials ONLY
+/// to `%USERPROFILE%\.muse-harness\rotated-credentials.txt`.
 async fn api_admin_rotate_credentials(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {

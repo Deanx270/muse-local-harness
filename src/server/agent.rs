@@ -1,85 +1,128 @@
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Form, Path, State};
+use axum::extract::{DefaultBodyLimit, Form, State};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
 
 use crate::approval::{
-    build_unified_diff, evaluate_policy, ApprovalAction, ApprovalStatus, PolicyVerdict,
+    build_unified_diff, evaluate_policy, ApprovalAction, PolicyVerdict,
 };
 use crate::auth::{
     build_agent_session_cookie, build_clear_session_cookie, extract_bearer_token,
     extract_session_cookie,
 };
-use crate::blackboard::{compact_session, write_blackboard_file, BlackboardActor};
-use crate::config::{ApprovalMode, ReasoningEffort};
+use crate::config::{ApprovalMode, ProjectProgressConfig, ProjectProgressMode};
 use crate::error::HarnessError;
 use crate::fs_jail::{display_clean_path, resolve_external_read_path};
-use crate::graphify::run_graphify_query;
 use crate::runner::{capture_git_diff, run_command_in_dir};
+use crate::server::admin::run_git_args;
 use crate::server::host_guard::require_agent_host;
 use crate::state::AppState;
-use crate::tasks::{
-    compile_orchestrator_brief, compile_worker_brief, TaskRecord, TaskStatus,
-};
+use crate::tasks::compile_handoff_markdown;
 use crate::tools_direct::{
-    base64_decode, base64_encode, guess_mime_type, list_files, read_lines, search_code,
-};
-use crate::worker::spawn_api_worker;
-use crate::worker::tools::{
-    apply_replace_lines, apply_unique_search_replace, reject_blackboard_bypass,
+    apply_replace_lines, apply_unique_search_replace, base64_decode, base64_encode,
+    guess_mime_type, list_files, read_lines, search_code,
 };
 
 const AGENT_HTML: &str = include_str!("../ui/agent.html");
-const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+const LOGO_MUSE_LIGHT_PNG: &[u8] = include_bytes!("../../assets/logo-muse-light.png");
+const LOGO_MUSE_DARK_PNG: &[u8] = include_bytes!("../../assets/logo-muse-dark.png");
+const LOGO_RUST_DARK_PNG: &[u8] = include_bytes!("../../assets/logo.png");
 
-async fn serve_logo() -> impl IntoResponse {
+fn serve_png(bytes: &'static [u8]) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "image/png"),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
-        APP_LOGO_PNG,
+        bytes,
     )
+}
+
+async fn serve_muse_dark_logo() -> impl IntoResponse {
+    serve_png(LOGO_MUSE_DARK_PNG)
+}
+
+async fn serve_muse_light_logo() -> impl IntoResponse {
+    serve_png(LOGO_MUSE_LIGHT_PNG)
+}
+
+async fn serve_rust_dark_logo() -> impl IntoResponse {
+    serve_png(LOGO_RUST_DARK_PNG)
 }
 
 const LOGIN_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<link rel="icon" type="image/png" href="/assets/logo.png">
-<title>Muse Local Harness - Sign In</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/assets/logo-muse-dark.png">
+<title>Muse Local Harness — Sign In</title>
 <style>
-body { font-family: sans-serif; max-width: 460px; margin: 40px auto; padding: 0 16px; }
-label { display: block; margin-top: 12px; font-weight: 600; }
-input { width: 100%; padding: 8px; margin-top: 4px; box-sizing: border-box; }
-button { margin-top: 16px; padding: 8px 16px; }
+:root {
+  color-scheme: light dark;
+  --bg-canvas: #f6f7f9; --bg-surface: #ffffff; --border-subtle: #dce1e8; --border-strong: #7a8291;
+  --text-primary: #16181d; --text-secondary: #4b5260; --accent: #0056cc; --accent-hover: #00429e; --on-accent: #ffffff;
+  --err-bg: #fee2e2; --err-fg: #991b1b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #141518; --bg-surface: #1f2126; --border-subtle: #2f333b; --border-strong: #6d7585;
+    --text-primary: #eceef2; --text-secondary: #9ea5b3; --accent: #4c9aff; --accent-hover: #74b1ff; --on-accent: #0f141e;
+    --err-bg: #381b1b; --err-fg: #fca5a5;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--bg-canvas); color: var(--text-primary); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+.card { width: 100%; max-width: 380px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 24px; }
+.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.brand img { width: 32px; height: 32px; border-radius: 8px; }
+.logo-dark { display: none; }
+@media (prefers-color-scheme: dark) { .logo-light { display: none; } .logo-dark { display: block; } }
+h1 { margin: 0; font-size: 16px; font-weight: 600; }
+p { margin: 0 0 18px; font-size: 13px; color: var(--text-secondary); line-height: 1.45; }
+label { display: block; margin-top: 12px; font-size: 13px; font-weight: 500; }
+input { width: 100%; padding: 8px 10px; margin-top: 4px; font-size: 14px; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px; }
+input:hover { border-color: var(--border-strong); }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { width: 100%; margin-top: 18px; padding: 9px 14px; font-size: 13px; font-weight: 600; background: var(--accent); color: var(--on-accent); border: none; border-radius: 6px; cursor: pointer; }
+button:hover { background: var(--accent-hover); }
 </style>
 </head>
 <body>
-<h1 style="display:flex; align-items:center; gap:10px;"><img src="/assets/logo.png" alt="Muse Local Harness" width="36" height="36" style="border-radius:8px;"> Muse Local Harness</h1>
-<p>Sign in with your Muse Secure Credentials Store entry.</p>
-<form method="POST" action="/login" id="login-form" data-testid="login-form">
-  <label for="username">Username</label>
-  <input id="username" name="username" type="text" autocomplete="username" required>
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required>
-  <button type="submit" id="login-submit" data-testid="login-submit">Sign In</button>
-</form>
+<main class="card">
+  <div class="brand">
+    <img class="logo-light" src="/assets/logo-muse-light.png" alt="Muse Local Harness">
+    <img class="logo-dark" src="/assets/logo-muse-dark.png" alt="Muse Local Harness">
+    <h1>Muse Local Harness</h1>
+  </div>
+  <p>Sign in with your Muse Secure Credentials Store entry.</p>
+  <form method="POST" action="/login" id="login-form" data-testid="login-form">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit" id="login-submit" data-testid="login-submit">Sign in</button>
+  </form>
+</main>
 </body>
 </html>
 "#;
 
 pub fn router(state: AppState) -> Router {
     let public_routes = Router::new()
-        .route("/favicon.ico", get(serve_logo))
-        .route("/assets/logo.png", get(serve_logo))
+        .route("/favicon.ico", get(serve_muse_dark_logo))
+        .route("/assets/logo.png", get(serve_muse_dark_logo))
+        .route("/assets/logo-muse-light.png", get(serve_muse_light_logo))
+        .route("/assets/logo-muse-dark.png", get(serve_muse_dark_logo))
+        .route("/assets/logo-rust-dark.png", get(serve_rust_dark_logo))
         .route("/login", get(get_login).post(post_login))
         .route("/logout", post(post_logout));
 
@@ -102,21 +145,20 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/direct/server/logs", post(api_direct_server_logs))
         .route("/api/direct/server/stop", post(api_direct_server_stop))
-        .route("/api/direct/graphify", post(api_direct_graphify))
         .route("/api/direct/external/list", post(api_direct_external_list))
         .route("/api/direct/external/read", post(api_direct_external_read))
-        .route("/api/direct/external/download", post(api_direct_external_download))
+        .route(
+            "/api/direct/external/download",
+            post(api_direct_external_download),
+        )
         .route("/api/direct/external/copy", post(api_direct_external_copy))
         .route(
             "/api/direct/upload",
             post(api_direct_upload).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
-        .route("/api/tasks", get(api_list_tasks).post(api_create_task))
-        .route("/api/tasks/escalate", post(api_escalate_task))
-        .route("/api/tasks/{id}", get(api_get_task))
-        .route("/api/blackboard/read", post(api_blackboard_read))
-        .route("/api/blackboard/write", post(api_blackboard_write))
-        .route("/api/blackboard/compact", post(api_blackboard_compact))
+        .route("/api/project/progress", post(api_set_project_progress))
+        .route("/api/handoff", post(api_generate_handoff))
+        .route("/api/stuck/dismiss", post(api_dismiss_stuck))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_agent_session,
@@ -286,33 +328,98 @@ async fn get_agent_home() -> Html<&'static str> {
 struct HealthResponse {
     status: &'static str,
     surface: &'static str,
-    execution_mode: &'static str,
     read_only: bool,
     approval_mode: ApprovalMode,
-    graphify_enabled: bool,
     allow_external_reads_always: bool,
     external_read_roots_count: usize,
+    stuck_threshold: u32,
+    default_progress_filename: String,
     roots: Vec<String>,
+    project_progress_logs: BTreeMap<String, ProjectProgressConfig>,
 }
 
 async fn api_health(State(state): State<AppState>) -> Json<HealthResponse> {
     let cfg = state.config_snapshot();
+    let mut project_progress_logs = BTreeMap::new();
+    for root in cfg.roots.keys() {
+        project_progress_logs.insert(root.clone(), cfg.progress_config_for(root));
+    }
     Json(HealthResponse {
         status: "ok",
         surface: "agent",
-        execution_mode: state.execution_mode(),
         read_only: cfg.read_only,
         approval_mode: cfg.approval_mode,
-        graphify_enabled: cfg.graphify.enabled,
         allow_external_reads_always: cfg.allow_external_reads_always,
         external_read_roots_count: cfg.external_read_roots.len(),
+        stuck_threshold: cfg.stuck_threshold,
+        default_progress_filename: cfg.default_progress_filename,
         roots: cfg.roots.keys().cloned().collect(),
+        project_progress_logs,
     })
 }
 
 async fn api_roots(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let jail = state.fs_jail();
-    Json(json!({ "roots": jail.root_names() }))
+    let cfg = state.config_snapshot();
+    let mut progress = BTreeMap::new();
+    for root in cfg.roots.keys() {
+        progress.insert(root.clone(), cfg.progress_config_for(root));
+    }
+    Json(json!({
+        "roots": cfg.roots.keys().cloned().collect::<Vec<_>>(),
+        "project_progress_logs": progress,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetProjectProgressRequest {
+    root: String,
+    mode: ProjectProgressMode,
+    filename: Option<String>,
+}
+
+async fn api_set_project_progress(
+    State(state): State<AppState>,
+    Json(req): Json<SetProjectProgressRequest>,
+) -> Result<Json<serde_json::Value>, HarnessError> {
+    let saved = {
+        let mut cfg = state.config.write().expect("config rwlock poisoned");
+        if !cfg.roots.contains_key(&req.root) {
+            return Err(HarnessError::NotFound(format!(
+                "unknown root '{}'",
+                req.root
+            )));
+        }
+        let mut candidate = cfg.clone();
+        let filename = req
+            .filename
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| candidate.default_progress_filename.clone());
+        let entry = ProjectProgressConfig {
+            mode: req.mode,
+            filename,
+        };
+        candidate
+            .project_progress_logs
+            .insert(req.root.clone(), entry.clone());
+        candidate.save(&state.config_path)?;
+        *cfg = candidate;
+        entry
+    };
+
+    state.audit.log(
+        "project_progress_updated",
+        "agent",
+        "muse-agent",
+        "ok",
+        json!({ "root": req.root, "mode": saved.mode, "filename": saved.filename }),
+    );
+
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "progress_log": saved,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -436,7 +543,6 @@ struct DirectSearchReplaceRequest {
     rel_path: String,
     old_block: String,
     new_block: String,
-    task_id: Option<String>,
 }
 
 async fn api_direct_search_replace(
@@ -447,7 +553,6 @@ async fn api_direct_search_replace(
     if cfg.read_only {
         return Err(HarnessError::ReadOnly);
     }
-    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
 
     let jail = state.fs_jail();
     let old_bytes = jail.read_file_bounded(&req.root, &req.rel_path)?;
@@ -462,7 +567,7 @@ async fn api_direct_search_replace(
         new_content: new_text.clone(),
         unified_diff: diff.clone(),
     };
-    state.gate_action(action, None).await?;
+    state.gate_action(action).await?;
 
     jail.atomic_write(
         &req.root,
@@ -471,13 +576,19 @@ async fn api_direct_search_replace(
         state.config_snapshot().read_only,
     )?;
 
-    let escalation_reason = record_direct_patch_strike(&state, &req.root, &req.rel_path, req.task_id.as_deref());
+    let stuck_reason = state
+        .tasks
+        .record_patch(&req.root, &req.rel_path, cfg.stuck_threshold);
     state.audit.log(
         "direct_search_replace",
         "agent",
         "muse-agent",
         "ok",
-        json!({ "root": req.root, "rel_path": req.rel_path, "escalation_recommended": escalation_reason.is_some() }),
+        json!({
+            "root": req.root,
+            "rel_path": req.rel_path,
+            "stuck_detected": stuck_reason.is_some(),
+        }),
     );
 
     Ok(Json(json!({
@@ -485,8 +596,8 @@ async fn api_direct_search_replace(
         "root": req.root,
         "rel_path": req.rel_path,
         "unified_diff": diff,
-        "escalation_recommended": escalation_reason.is_some(),
-        "escalation_reason": escalation_reason,
+        "stuck_detected": stuck_reason.is_some(),
+        "stuck_reason": stuck_reason,
     })))
 }
 
@@ -498,7 +609,6 @@ struct DirectReplaceLinesRequest {
     start_line: usize,
     end_line: usize,
     new_content: String,
-    task_id: Option<String>,
 }
 
 async fn api_direct_replace_lines(
@@ -509,7 +619,6 @@ async fn api_direct_replace_lines(
     if cfg.read_only {
         return Err(HarnessError::ReadOnly);
     }
-    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
 
     let jail = state.fs_jail();
     let old_bytes = jail.read_file_bounded(&req.root, &req.rel_path)?;
@@ -524,7 +633,7 @@ async fn api_direct_replace_lines(
         new_content: new_text.clone(),
         unified_diff: diff.clone(),
     };
-    state.gate_action(action, None).await?;
+    state.gate_action(action).await?;
 
     jail.atomic_write(
         &req.root,
@@ -533,7 +642,9 @@ async fn api_direct_replace_lines(
         state.config_snapshot().read_only,
     )?;
 
-    let escalation_reason = record_direct_patch_strike(&state, &req.root, &req.rel_path, req.task_id.as_deref());
+    let stuck_reason = state
+        .tasks
+        .record_patch(&req.root, &req.rel_path, cfg.stuck_threshold);
     state.audit.log(
         "direct_replace_lines",
         "agent",
@@ -544,7 +655,7 @@ async fn api_direct_replace_lines(
             "rel_path": req.rel_path,
             "start_line": req.start_line,
             "end_line": req.end_line,
-            "escalation_recommended": escalation_reason.is_some(),
+            "stuck_detected": stuck_reason.is_some(),
         }),
     );
 
@@ -553,33 +664,15 @@ async fn api_direct_replace_lines(
         "root": req.root,
         "rel_path": req.rel_path,
         "unified_diff": diff,
-        "escalation_recommended": escalation_reason.is_some(),
-        "escalation_reason": escalation_reason,
+        "stuck_detected": stuck_reason.is_some(),
+        "stuck_reason": stuck_reason,
     })))
-}
-
-fn record_direct_patch_strike(
-    state: &AppState,
-    root: &str,
-    rel_path: &str,
-    task_id: Option<&str>,
-) -> Option<String> {
-    let reason = state.tasks.record_tier1_patch(root, rel_path);
-    if let Some(tid) = task_id {
-        let norm = rel_path.replace('\\', "/");
-        let _ = state.tasks.update(tid, |rec| {
-            let count = rec.file_patch_counts.entry(norm).or_insert(0);
-            *count += 1;
-        });
-    }
-    reason
 }
 
 #[derive(Deserialize)]
 struct DirectRunRequest {
     root: String,
     command: String,
-    task_id: Option<String>,
     #[serde(default)]
     async_approval: bool,
     approval_id: Option<String>,
@@ -607,6 +700,7 @@ async fn api_direct_run(
         return Ok(pending);
     }
 
+    let started = Instant::now();
     let output = run_command_in_dir(
         &repo_dir,
         &req.command,
@@ -615,33 +709,21 @@ async fn api_direct_run(
         Some(&state.active_job),
     )
     .await?;
+    let duration_ms = started.elapsed().as_millis() as u64;
 
     let combined = output.combined_tail();
     let succeeded = output.succeeded();
-    let escalation_reason =
-        state
-            .tasks
-            .record_tier1_verify(&req.root, &req.command, succeeded, &combined);
-    if let Some(ref tid) = req.task_id {
-        let cmd_str = req.command.clone();
-        let combined_clone = combined.clone();
-        let _ = state.tasks.update(tid, |rec| {
-            if succeeded {
-                rec.consecutive_failures = 0;
-                rec.last_failed_command = None;
-                rec.file_patch_counts.clear();
-            } else {
-                if rec.last_failed_command.as_deref() == Some(cmd_str.as_str()) {
-                    rec.consecutive_failures += 1;
-                } else {
-                    rec.last_failed_command = Some(cmd_str.clone());
-                    rec.consecutive_failures = 1;
-                }
-                rec.recent_failures
-                    .push(format!("$ {cmd_str}\n{combined_clone}"));
-            }
-        });
-    }
+    let stuck_reason = state.tasks.record_run(
+        &req.root,
+        &req.command,
+        output.exit_code,
+        output.timed_out,
+        output.killed,
+        succeeded,
+        duration_ms,
+        &combined,
+        cfg.stuck_threshold,
+    );
 
     state.audit.log(
         "direct_run",
@@ -654,7 +736,8 @@ async fn api_direct_run(
             "exit_code": output.exit_code,
             "timed_out": output.timed_out,
             "killed": output.killed,
-            "escalation_recommended": escalation_reason.is_some(),
+            "duration_ms": duration_ms,
+            "stuck_detected": stuck_reason.is_some(),
         }),
     );
 
@@ -662,50 +745,12 @@ async fn api_direct_run(
         "exit_code": output.exit_code,
         "timed_out": output.timed_out,
         "killed": output.killed,
+        "duration_ms": duration_ms,
         "output": combined,
-        "escalation_recommended": escalation_reason.is_some(),
-        "escalation_reason": escalation_reason,
+        "stuck_detected": stuck_reason.is_some(),
+        "stuck_reason": stuck_reason,
     }))
     .into_response())
-}
-
-#[derive(Deserialize)]
-struct GraphifyQueryRequest {
-    root: String,
-    mode: String,
-    query: String,
-    target: Option<String>,
-}
-
-async fn api_direct_graphify(
-    State(state): State<AppState>,
-    Json(req): Json<GraphifyQueryRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let repo_dir = jail.canonical_root(&req.root)?;
-    let out = run_graphify_query(
-        &cfg,
-        &repo_dir,
-        &req.mode,
-        &req.query,
-        req.target.as_deref(),
-        Some(&state.active_job),
-    )
-    .await?;
-
-    state.audit.log(
-        "direct_graphify",
-        "agent",
-        "muse-agent",
-        if out.succeeded() { "ok" } else { "failed" },
-        json!({ "root": req.root, "mode": req.mode }),
-    );
-
-    Ok(Json(json!({
-        "exit_code": out.exit_code,
-        "output": out.combined_tail(),
-    })))
 }
 
 enum ExternalGateResult {
@@ -759,7 +804,7 @@ async fn gate_external_access(
         reason: params.reason,
     };
 
-    match evaluate_policy(&cfg, &action, None) {
+    match evaluate_policy(&cfg, &action) {
         PolicyVerdict::AutoApprove => Ok(ExternalGateResult::Proceed(canonical)),
         PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
         PolicyVerdict::RequireHumanApproval(policy_reason) => {
@@ -790,7 +835,7 @@ async fn gate_external_access(
                     .into_response();
                 Ok(ExternalGateResult::PendingApproval(resp))
             } else {
-                state.gate_action(action, None).await?;
+                state.gate_action(action).await?;
                 Ok(ExternalGateResult::Proceed(canonical))
             }
         }
@@ -997,8 +1042,6 @@ async fn api_direct_external_copy(
     Json(req): Json<ExternalCopyRequest>,
 ) -> Result<Response, HarnessError> {
     let cfg = state.config_snapshot();
-    reject_blackboard_bypass(&cfg.blackboard_dir, &req.dest_rel_path)?;
-
     let canonical = match gate_external_access(
         &state,
         ExternalGateParams {
@@ -1156,7 +1199,6 @@ async fn api_direct_upload(
     if cfg.read_only {
         return Err(HarnessError::ReadOnly);
     }
-    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
 
     let jail = state.fs_jail();
     let _repo_dir = jail.canonical_root(&req.root)?;
@@ -1240,7 +1282,7 @@ async fn gate_patch_or_enqueue(
         }
     }
 
-    match evaluate_policy(cfg, &action, None) {
+    match evaluate_policy(cfg, &action) {
         PolicyVerdict::AutoApprove => Ok(None),
         PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
         PolicyVerdict::RequireHumanApproval(reason) => {
@@ -1274,7 +1316,7 @@ async fn gate_patch_or_enqueue(
                         .into_response(),
                 ))
             } else {
-                state.gate_action(action, None).await?;
+                state.gate_action(action).await?;
                 Ok(None)
             }
         }
@@ -1301,7 +1343,7 @@ async fn gate_command_or_enqueue(
         }
     }
 
-    match evaluate_policy(cfg, &action, None) {
+    match evaluate_policy(cfg, &action) {
         PolicyVerdict::AutoApprove => Ok(None),
         PolicyVerdict::HardBlock(msg) => Err(HarnessError::Forbidden(msg)),
         PolicyVerdict::RequireHumanApproval(reason) => {
@@ -1333,7 +1375,7 @@ async fn gate_command_or_enqueue(
                         .into_response(),
                 ))
             } else {
-                state.gate_action(action, None).await?;
+                state.gate_action(action).await?;
                 Ok(None)
             }
         }
@@ -1361,7 +1403,6 @@ async fn api_direct_write_file(
     if cfg.read_only {
         return Err(HarnessError::ReadOnly);
     }
-    reject_blackboard_bypass(&cfg.blackboard_dir, &req.rel_path)?;
 
     if req.content.len() as u64 > cfg.limits.max_write_bytes {
         return Err(HarnessError::PayloadTooLarge(format!(
@@ -1528,484 +1569,79 @@ async fn api_direct_server_stop(
 }
 
 #[derive(Deserialize)]
-struct CreateTaskRequest {
+struct HandoffRequest {
     root: String,
-    prompt: String,
-    verify_command: Option<String>,
-    reasoning_effort: Option<ReasoningEffort>,
-    max_cost_usd: Option<f64>,
-    max_turns: Option<u32>,
+    goal: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    write_to_file: bool,
 }
 
-async fn api_create_task(
+async fn api_generate_handoff(
     State(state): State<AppState>,
-    Json(req): Json<CreateTaskRequest>,
+    Json(req): Json<HandoffRequest>,
 ) -> Result<Json<serde_json::Value>, HarnessError> {
-    if req.prompt.trim().is_empty() {
-        return Err(HarnessError::BadRequest(
-            "task prompt must not be empty".to_string(),
-        ));
-    }
     let cfg = state.config_snapshot();
     let jail = state.fs_jail();
     let repo_dir = jail.canonical_root(&req.root)?;
-
-    let task_id = uuid::Uuid::new_v4().to_string();
-    let mode = state.execution_mode().to_string();
-    let effort = req.reasoning_effort.unwrap_or(cfg.worker.reasoning_effort);
-    let max_cost = req.max_cost_usd.unwrap_or(cfg.worker.max_cost_usd);
-    let max_turns = req.max_turns.unwrap_or(cfg.worker.max_turns);
-
-    let action = ApprovalAction::LaunchWorker {
-        task_id: task_id.clone(),
-        root: req.root.clone(),
-        prompt: req.prompt.clone(),
-        mode: mode.clone(),
+    let branch = match run_git_args(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => "(unknown)".to_string(),
     };
-
-    let verdict = evaluate_policy(&cfg, &action, Some(max_cost));
-    let mut pending_approval_id = None;
-    let initial_status = match verdict {
-        PolicyVerdict::HardBlock(reason) => {
-            return Err(HarnessError::Forbidden(reason));
-        }
-        PolicyVerdict::RequireHumanApproval(reason) => {
-            let (item, notify) = state.approvals.enqueue(action, reason);
-            pending_approval_id = Some(item.id.clone());
-
-            // Spawn background waiter that transitions the task when approved/rejected
-            let state_bg = state.clone();
-            let task_id_bg = task_id.clone();
-            let item_id_bg = item.id.clone();
-            tokio::spawn(async move {
-                loop {
-                    if let Some(curr) = state_bg.approvals.get(&item_id_bg) {
-                        match curr.status {
-                            ApprovalStatus::Approved => {
-                                if let Some(t) = state_bg.tasks.get(&task_id_bg) {
-                                    if t.mode == "API_WORKER" {
-                                        let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                            rec.status = TaskStatus::Running;
-                                            rec.pending_approval_id = None;
-                                        });
-                                        spawn_api_worker(state_bg.clone(), task_id_bg.clone());
-                                    } else {
-                                        let cfg_bg = state_bg.config_snapshot();
-                                        let jail_bg = state_bg.fs_jail();
-                                        if let Ok(rdir) = jail_bg.canonical_root(&t.root) {
-                                            let brief = compile_worker_brief(
-                                                &t.id,
-                                                &t.root,
-                                                &rdir,
-                                                &cfg_bg.blackboard_dir,
-                                                &t.prompt,
-                                                t.verify_command.as_deref(),
-                                                cfg_bg.graphify.enabled,
-                                            );
-                                            let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                                rec.status = TaskStatus::WaitingManualHandoff;
-                                                rec.worker_brief_md = Some(brief);
-                                                rec.pending_approval_id = None;
-                                            });
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                            ApprovalStatus::Rejected => {
-                                let note = curr
-                                    .decision_note
-                                    .unwrap_or_else(|| "Rejected by human admin".to_string());
-                                let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                    rec.status = TaskStatus::Failed;
-                                    rec.summary = Some(format!("Approval rejected: {note}"));
-                                    rec.pending_approval_id = None;
-                                });
-                                break;
-                            }
-                            ApprovalStatus::Pending => {}
-                        }
-                    }
-                    notify.notified().await;
-                }
-            });
-
-            TaskStatus::WaitingApproval
-        }
-        PolicyVerdict::AutoApprove => {
-            if mode == "MANUAL_HANDOFF" {
-                TaskStatus::WaitingManualHandoff
-            } else {
-                TaskStatus::Running
-            }
-        }
-    };
-
-    let brief = if initial_status == TaskStatus::WaitingManualHandoff {
-        let b = compile_worker_brief(
-            &task_id,
-            &req.root,
-            &repo_dir,
-            &cfg.blackboard_dir,
-            &req.prompt,
-            req.verify_command.as_deref(),
-            cfg.graphify.enabled,
-        );
-        if !cfg.read_only {
-            let rel = format!("{}/WORKER_BRIEF.md", cfg.blackboard_dir);
-            let _ = jail.atomic_write(&req.root, &rel, b.as_bytes(), cfg.read_only);
-        }
-        Some(b)
-    } else {
-        None
-    };
-
-    let now = Utc::now();
-    let record = TaskRecord {
-        id: task_id.clone(),
-        root: req.root.clone(),
-        prompt: req.prompt.clone(),
-        verify_command: req.verify_command,
-        reasoning_effort: effort,
-        max_turns,
-        max_cost_usd: max_cost,
-        mode: mode.clone(),
-        tier: 2,
-        status: initial_status,
-        pending_approval_id,
-        worker_brief_md: brief.clone(),
-        orchestrator_brief_md: brief,
-        human_notes: None,
-        summary: None,
-        git_diff: None,
-        verify_output: None,
-        clarification_question: None,
-        cost_usd: 0.0,
-        turns_used: 0,
-        prompt_tokens: 0,
-        cache_hit_tokens: 0,
-        cache_miss_tokens: 0,
-        completion_tokens: 0,
-        consecutive_failures: 0,
-        last_failed_command: None,
-        recent_failures: Vec::new(),
-        file_patch_counts: HashMap::new(),
-        escalation_path: None,
-        escalation_content: None,
-        created_at: now,
-        updated_at: now,
-    };
-
-    state.tasks.insert(record.clone());
-    if record.status == TaskStatus::Running && record.mode == "API_WORKER" {
-        spawn_api_worker(state.clone(), task_id.clone());
-    }
-    state.audit.log(
-        "task_created",
-        "agent",
-        "muse-agent",
-        "ok",
-        json!({ "task_id": task_id, "root": req.root, "mode": mode, "tier": 2, "status": record.status }),
-    );
-
-    Ok(Json(json!({ "task": record })))
-}
-
-#[derive(Deserialize)]
-struct EscalateTaskRequest {
-    root: String,
-    prompt: String,
-    blocker_summary: Option<String>,
-    verify_command: Option<String>,
-    reasoning_effort: Option<ReasoningEffort>,
-    max_cost_usd: Option<f64>,
-    max_turns: Option<u32>,
-}
-
-/// Escalate a blocker from Tier 1 (Muse) to Tier 2 Escalation Orchestrator (Mode A: ORCHESTRATOR_BRIEF.md
-/// for manual handoff, or Mode B: DeepSeek API Escalation Orchestrator).
-async fn api_escalate_task(
-    State(state): State<AppState>,
-    Json(req): Json<EscalateTaskRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    if req.prompt.trim().is_empty() {
-        return Err(HarnessError::BadRequest(
-            "escalation prompt must not be empty".to_string(),
-        ));
-    }
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let repo_dir = jail.canonical_root(&req.root)?;
-
-    let task_id = uuid::Uuid::new_v4().to_string();
-    let mode = state.execution_mode().to_string();
-    let effort = req.reasoning_effort.unwrap_or(cfg.worker.reasoning_effort);
-    let max_cost = req.max_cost_usd.unwrap_or(cfg.worker.max_cost_usd);
-    let max_turns = req.max_turns.unwrap_or(cfg.worker.max_turns);
-
-    let tier1_snapshot = state.tasks.snapshot_tier1(&req.root);
-    let mut recent_failures = tier1_snapshot.recent_failures.clone();
-    if let Some(ref blocker) = req.blocker_summary {
-        if !blocker.trim().is_empty() {
-            recent_failures.push(format!("Tier 1 blocker report: {}", blocker.trim()));
-        }
-    }
-    if recent_failures.is_empty() {
-        recent_failures.push("Muse explicitly escalated this task to Tier 2 Orchestrator.".to_string());
-    }
-
-    let current_diff = capture_git_diff(
-        &repo_dir,
-        &cfg.blackboard_dir,
-        cfg.limits.max_output_tail_lines,
-    )
-    .await;
-
-    let orch_brief = compile_orchestrator_brief(
-        &task_id,
+    let diff = capture_git_diff(&repo_dir, cfg.limits.max_output_tail_lines).await;
+    let loop_state = state.tasks.snapshot_root(&req.root);
+    let md = compile_handoff_markdown(
         &req.root,
         &repo_dir,
-        &cfg.blackboard_dir,
-        &req.prompt,
-        req.blocker_summary.as_deref(),
-        req.verify_command.as_deref(),
-        &recent_failures,
-        &current_diff,
-        cfg.graphify.enabled,
+        &branch,
+        req.goal.as_deref(),
+        req.notes.as_deref(),
+        &loop_state,
+        &diff,
     );
 
-    let action = ApprovalAction::LaunchWorker {
-        task_id: task_id.clone(),
-        root: req.root.clone(),
-        prompt: format!("[Tier 2 Escalation] {}", req.prompt),
-        mode: mode.clone(),
-    };
-
-    let verdict = evaluate_policy(&cfg, &action, Some(max_cost));
-    let mut pending_approval_id = None;
-    let initial_status = match verdict {
-        PolicyVerdict::HardBlock(reason) => return Err(HarnessError::Forbidden(reason)),
-        PolicyVerdict::RequireHumanApproval(reason) => {
-            let (item, notify) = state.approvals.enqueue(action, reason);
-            pending_approval_id = Some(item.id.clone());
-
-            let state_bg = state.clone();
-            let task_id_bg = task_id.clone();
-            let item_id_bg = item.id.clone();
-            let brief_bg = orch_brief.clone();
-            tokio::spawn(async move {
-                loop {
-                    if let Some(curr) = state_bg.approvals.get(&item_id_bg) {
-                        match curr.status {
-                            ApprovalStatus::Approved => {
-                                if let Some(t) = state_bg.tasks.get(&task_id_bg) {
-                                    if t.mode == "API_WORKER" {
-                                        let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                            rec.status = TaskStatus::Running;
-                                            rec.pending_approval_id = None;
-                                        });
-                                        spawn_api_worker(state_bg.clone(), task_id_bg.clone());
-                                    } else {
-                                        let cfg_bg = state_bg.config_snapshot();
-                                        let jail_bg = state_bg.fs_jail();
-                                        if !cfg_bg.read_only {
-                                            let rel = format!(
-                                                "{}/ORCHESTRATOR_BRIEF.md",
-                                                cfg_bg.blackboard_dir
-                                            );
-                                            let _ = jail_bg.atomic_write(
-                                                &t.root,
-                                                &rel,
-                                                brief_bg.as_bytes(),
-                                                cfg_bg.read_only,
-                                            );
-                                        }
-                                        let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                            rec.status = TaskStatus::WaitingManualHandoff;
-                                            rec.orchestrator_brief_md = Some(brief_bg.clone());
-                                            rec.worker_brief_md = Some(brief_bg.clone());
-                                            rec.pending_approval_id = None;
-                                        });
-                                    }
-                                }
-                                break;
-                            }
-                            ApprovalStatus::Rejected => {
-                                let note = curr
-                                    .decision_note
-                                    .unwrap_or_else(|| "Rejected by human admin".to_string());
-                                let _ = state_bg.tasks.update(&task_id_bg, |rec| {
-                                    rec.status = TaskStatus::Failed;
-                                    rec.summary = Some(format!("Approval rejected: {note}"));
-                                    rec.pending_approval_id = None;
-                                });
-                                break;
-                            }
-                            ApprovalStatus::Pending => {}
-                        }
-                    }
-                    notify.notified().await;
-                }
-            });
-
-            TaskStatus::WaitingApproval
+    let mut written_path: Option<String> = None;
+    if req.write_to_file {
+        if cfg.read_only {
+            return Err(HarnessError::ReadOnly);
         }
-        PolicyVerdict::AutoApprove => {
-            if mode == "MANUAL_HANDOFF" {
-                if !cfg.read_only {
-                    let rel = format!("{}/ORCHESTRATOR_BRIEF.md", cfg.blackboard_dir);
-                    let _ = jail.atomic_write(&req.root, &rel, orch_brief.as_bytes(), cfg.read_only);
-                }
-                TaskStatus::WaitingManualHandoff
-            } else {
-                TaskStatus::Running
-            }
-        }
-    };
-
-    let now = Utc::now();
-    let record = TaskRecord {
-        id: task_id.clone(),
-        root: req.root.clone(),
-        prompt: req.prompt.clone(),
-        verify_command: req.verify_command,
-        reasoning_effort: effort,
-        max_turns,
-        max_cost_usd: max_cost,
-        mode: mode.clone(),
-        tier: 2,
-        status: initial_status,
-        pending_approval_id,
-        worker_brief_md: Some(orch_brief.clone()),
-        orchestrator_brief_md: Some(orch_brief),
-        human_notes: None,
-        summary: None,
-        git_diff: Some(current_diff),
-        verify_output: None,
-        clarification_question: None,
-        cost_usd: 0.0,
-        turns_used: 0,
-        prompt_tokens: 0,
-        cache_hit_tokens: 0,
-        cache_miss_tokens: 0,
-        completion_tokens: 0,
-        consecutive_failures: tier1_snapshot.consecutive_failures,
-        last_failed_command: tier1_snapshot.last_failed_command,
-        recent_failures,
-        file_patch_counts: tier1_snapshot.file_patch_counts,
-        escalation_path: None,
-        escalation_content: None,
-        created_at: now,
-        updated_at: now,
-    };
-
-    state.tasks.insert(record.clone());
-    state.tasks.clear_tier1(&req.root);
-    if record.status == TaskStatus::Running && record.mode == "API_WORKER" {
-        spawn_api_worker(state.clone(), task_id.clone());
+        jail.atomic_write(&req.root, "HANDOFF.md", md.as_bytes(), cfg.read_only)?;
+        written_path = Some("HANDOFF.md".to_string());
     }
 
     state.audit.log(
-        "tier2_escalation_created",
+        "handoff_generated",
         "agent",
         "muse-agent",
         "ok",
-        json!({ "task_id": task_id, "root": req.root, "mode": mode, "status": record.status }),
+        json!({ "root": req.root, "written_path": written_path }),
     );
 
-    Ok(Json(json!({ "task": record })))
-}
-
-async fn api_list_tasks(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({ "tasks": state.tasks.list() }))
-}
-
-async fn api_get_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let task = state
-        .tasks
-        .get(&id)
-        .ok_or_else(|| HarnessError::NotFound(format!("task '{id}' not found")))?;
-    Ok(Json(json!({ "task": task })))
+    Ok(Json(json!({
+        "status": "ok",
+        "root": req.root,
+        "branch": branch,
+        "written_path": written_path,
+        "markdown": md,
+    })))
 }
 
 #[derive(Deserialize)]
-struct BlackboardReadRequest {
+struct DismissStuckRequest {
     root: String,
-    file: String,
 }
 
-async fn api_blackboard_read(
+async fn api_dismiss_stuck(
     State(state): State<AppState>,
-    Json(req): Json<BlackboardReadRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let rel = format!("{}/{}", cfg.blackboard_dir, req.file);
-    let content = match jail.read_file_bounded(&req.root, &rel) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(HarnessError::NotFound(_)) => String::new(),
-        Err(e) => return Err(e),
-    };
-    Ok(Json(json!({ "file": req.file, "content": content })))
-}
-
-#[derive(Deserialize)]
-struct BlackboardWriteRequest {
-    root: String,
-    file: String,
-    content: String,
-}
-
-async fn api_blackboard_write(
-    State(state): State<AppState>,
-    Json(req): Json<BlackboardWriteRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let msg = write_blackboard_file(
-        &jail,
-        &cfg,
-        BlackboardActor::Muse,
-        &req.root,
-        &req.file,
-        &req.content,
-    )?;
+    Json(req): Json<DismissStuckRequest>,
+) -> Json<serde_json::Value> {
+    state.tasks.dismiss_root(&req.root);
     state.audit.log(
-        "blackboard_write",
+        "stuck_prompt_dismissed",
         "agent",
         "muse-agent",
         "ok",
-        json!({ "root": req.root, "file": req.file }),
+        json!({ "root": req.root }),
     );
-    Ok(Json(json!({ "status": "ok", "message": msg })))
-}
-
-#[derive(Deserialize)]
-struct BlackboardCompactRequest {
-    root: String,
-    summary: String,
-}
-
-async fn api_blackboard_compact(
-    State(state): State<AppState>,
-    Json(req): Json<BlackboardCompactRequest>,
-) -> Result<Json<serde_json::Value>, HarnessError> {
-    let cfg = state.config_snapshot();
-    let jail = state.fs_jail();
-    let result = compact_session(&jail, &cfg, &req.root, &req.summary)?;
-    state.audit.log(
-        "blackboard_compacted",
-        "agent",
-        "muse-agent",
-        "ok",
-        json!({
-            "root": req.root,
-            "session_handoff": result.session_handoff_path,
-            "archived_count": result.archived_files.len(),
-        }),
-    );
-    Ok(Json(json!(result)))
+    Json(json!({ "status": "ok", "root": req.root }))
 }

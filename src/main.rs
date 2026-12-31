@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if config_created {
         tracing::info!(
-            "Created default safe-by-default config at {} (read_only=true, graphify.enabled=false)",
+            "Created default safe-by-default config at {} (read_only=true, approval_mode=strict)",
             config_path.display()
         );
     }
@@ -131,8 +131,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "agent_addr": agent_addr.to_string(),
             "tailscale_addr": tailscale_addr.map(|a| a.to_string()),
             "admin_addr": admin_addr.to_string(),
-            "execution_mode": state.execution_mode(),
             "read_only": state.config_snapshot().read_only,
+            "approval_mode": state.config_snapshot().approval_mode,
             "tray_enabled": use_tray,
         }),
     );

@@ -28,8 +28,6 @@ pub struct SecretsStore {
     pub session_signing_key: String,
     #[serde(default)]
     pub connector_bearer_token_hash: String,
-    #[serde(default)]
-    pub worker_api_key: Option<String>,
 }
 
 impl SecretsStore {
@@ -82,10 +80,8 @@ impl SecretsStore {
                 agent_password_hash: hash,
                 session_signing_key: signing_key,
                 connector_bearer_token_hash: connector_hash,
-                worker_api_key: None,
             };
             store.save(&secrets_path)?;
-            // Write initial credentials to a local user-only file in home_dir for onboarding convenience.
             let creds_file = home_dir.join("initial-credentials.txt");
             let notice = format!(
                 "Muse Local Harness - Initial Agent Credentials\r\n\
@@ -161,45 +157,12 @@ impl SecretsStore {
         Ok(out_file)
     }
 
-    /// Resolve effective worker API key: `secrets.json` takes precedence, then `DEEPSEEK_API_KEY`,
-    /// then `WORKER_API_KEY`.
-    pub fn effective_worker_api_key(&self) -> Option<String> {
-        if let Some(ref k) = self.worker_api_key {
-            if !k.trim().is_empty() {
-                return Some(k.trim().to_string());
-            }
-        }
-        for var in ["DEEPSEEK_API_KEY", "WORKER_API_KEY"] {
-            if let Ok(val) = std::env::var(var) {
-                if !val.trim().is_empty() {
-                    return Some(val.trim().to_string());
-                }
-            }
-        }
-        None
-    }
-
-    /// Return a masked preview of the configured key (never the actual secret).
-    pub fn masked_worker_api_key(&self) -> Option<String> {
-        let key = self.effective_worker_api_key()?;
-        let len = key.len();
-        if len <= 8 {
-            Some("****".to_string())
-        } else {
-            Some(format!("{}...{}", &key[..4], &key[len - 4..]))
-        }
-    }
-
     /// Collect secret strings that must always be redacted from logs.
     pub fn redactable_secrets(&self) -> Vec<String> {
-        let mut out = vec![
+        vec![
             self.session_signing_key.clone(),
             self.connector_bearer_token_hash.clone(),
-        ];
-        if let Some(k) = self.effective_worker_api_key() {
-            out.push(k);
-        }
-        out
+        ]
     }
 }
 
@@ -266,20 +229,20 @@ mod tests {
         assert!(!store.verify_connector_bearer_token("mlh_wrong_token"));
         assert!(!store.verify_connector_bearer_token(""));
 
-        // Rotate credentials
         let rotated_file = store.rotate_agent_credentials(&path, dir.path()).unwrap();
         assert!(rotated_file.exists());
-        // Old password and old connector token must no longer work
         assert!(!store.verify_agent_credentials(DEFAULT_AGENT_USERNAME, &initial_pw));
         assert!(!store.verify_connector_bearer_token(&initial_tok));
     }
 
     #[test]
-    fn loads_secrets_json_with_utf8_bom() {
+    fn loads_secrets_json_with_utf8_bom_and_legacy_worker_key() {
         let dir = TempDir::new().unwrap();
         let (_, path, _) = SecretsStore::load_or_create(dir.path()).unwrap();
-        let raw = fs::read_to_string(&path).unwrap();
-        fs::write(&path, format!("\u{feff}{raw}")).unwrap();
+        let mut val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        val["worker_api_key"] = serde_json::json!("sk-legacy-unused");
+        fs::write(&path, format!("\u{feff}{}", serde_json::to_string(&val).unwrap())).unwrap();
 
         let (reloaded, _, upgraded) = SecretsStore::load_or_create(dir.path()).unwrap();
         assert!(upgraded.is_none());

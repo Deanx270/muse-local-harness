@@ -233,7 +233,7 @@ mod win_impl {
                 if let Some(st) = state {
                     let killed_process = st.active_job.kill_active();
                     let stopped_servers = st.bg_servers.stop_all();
-                    let killed_tasks = st.tasks.kill_active_tasks();
+                    st.tasks.clear_all_loops();
                     st.approvals
                         .cancel_all_pending("Killed via System Tray");
                     st.audit.log(
@@ -244,7 +244,6 @@ mod win_impl {
                         json!({
                             "killed_process": killed_process,
                             "stopped_servers": stopped_servers,
-                            "killed_tasks": killed_tasks,
                         }),
                     );
                 }

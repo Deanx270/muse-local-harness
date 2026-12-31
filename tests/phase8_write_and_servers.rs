@@ -128,8 +128,8 @@ async fn write_file_creates_new_js_file_and_enforces_read_only_and_strict_approv
         "export const NANA_HP = 600;\r\n"
     );
 
-    // 3. Cannot write into .muse-harness directly
-    let bb_req = Request::builder()
+    // 3. Natural markdown files inside the repo are allowed once writable (blackboard lockouts archived)
+    let md_req = Request::builder()
         .method(Method::POST)
         .uri("/api/direct/write_file")
         .header(header::HOST, "musebridge.local:18790")
@@ -138,15 +138,16 @@ async fn write_file_creates_new_js_file_and_enforces_read_only_and_strict_approv
         .body(Body::from(
             json!({
                 "root": "proj",
-                "rel_path": ".muse-harness/HACK.md",
-                "content": "nope"
+                "rel_path": "PROGRESS.md",
+                "content": "## 2026-12-31\n- Added scripts/nana.js\n",
+                "async_approval": true
             })
             .to_string(),
         ))
         .unwrap();
     assert_eq!(
-        agent_app.oneshot(bb_req).await.unwrap().status(),
-        StatusCode::FORBIDDEN
+        agent_app.oneshot(md_req).await.unwrap().status(),
+        StatusCode::ACCEPTED
     );
 }
 

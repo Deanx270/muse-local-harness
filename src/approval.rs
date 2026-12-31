@@ -27,12 +27,6 @@ pub enum ApprovalAction {
         root: String,
         command: String,
     },
-    LaunchWorker {
-        task_id: String,
-        root: String,
-        prompt: String,
-        mode: String,
-    },
     ExternalRead {
         operation: String,
         source_path: String,
@@ -77,12 +71,8 @@ pub fn build_unified_diff(rel_path: &str, old_content: &str, new_content: &str) 
 }
 
 /// Evaluate whether an action is auto-approved, requires human approval, or is hard-blocked.
-/// Hard blocks are NEVER overridable even in `CautiousAutoApprove`.
-pub fn evaluate_policy(
-    cfg: &AppConfig,
-    action: &ApprovalAction,
-    projected_cost_usd: Option<f64>,
-) -> PolicyVerdict {
+/// Hard blocks are NEVER overridable even in `Turbo` mode.
+pub fn evaluate_policy(cfg: &AppConfig, action: &ApprovalAction) -> PolicyVerdict {
     match action {
         ApprovalAction::FilePatch { root, .. } => {
             if cfg.read_only {
@@ -100,14 +90,6 @@ pub fn evaluate_policy(
                     "Strict mode requires approval for file patches".to_string(),
                 ),
                 ApprovalMode::CautiousAutoApprove | ApprovalMode::Turbo => {
-                    if let Some(cost) = projected_cost_usd {
-                        if cost > cfg.worker.max_cost_usd {
-                            return PolicyVerdict::HardBlock(format!(
-                                "projected cost ${cost:.4} exceeds max_cost_usd (${:.4})",
-                                cfg.worker.max_cost_usd
-                            ));
-                        }
-                    }
                     PolicyVerdict::AutoApprove
                 }
             }
@@ -147,29 +129,6 @@ pub fn evaluate_policy(
                     } else {
                         PolicyVerdict::AutoApprove
                     }
-                }
-            }
-        }
-        ApprovalAction::LaunchWorker { root, .. } => {
-            if !cfg.roots.contains_key(root) {
-                return PolicyVerdict::HardBlock(format!(
-                    "root '{root}' is not in the whitelisted roots"
-                ));
-            }
-            if let Some(cost) = projected_cost_usd {
-                if cost > cfg.worker.max_cost_usd {
-                    return PolicyVerdict::HardBlock(format!(
-                        "requested max_cost_usd ${cost:.4} exceeds configured hard cap ${:.4}",
-                        cfg.worker.max_cost_usd
-                    ));
-                }
-            }
-            match cfg.approval_mode {
-                ApprovalMode::Strict => PolicyVerdict::RequireHumanApproval(
-                    "Strict mode requires approval before launching a worker task".to_string(),
-                ),
-                ApprovalMode::CautiousAutoApprove | ApprovalMode::Turbo => {
-                    PolicyVerdict::AutoApprove
                 }
             }
         }
@@ -512,39 +471,34 @@ mod tests {
         // Read-only hard-blocks patches even in CautiousAutoApprove
         let ro_cautious = cfg_with_root(true, ApprovalMode::CautiousAutoApprove);
         assert!(matches!(
-            evaluate_policy(&ro_cautious, &patch, None),
+            evaluate_policy(&ro_cautious, &patch),
             PolicyVerdict::HardBlock(_)
         ));
 
         // Strict requires approval for patches and allowlisted commands
         let strict = cfg_with_root(false, ApprovalMode::Strict);
         assert!(matches!(
-            evaluate_policy(&strict, &patch, None),
+            evaluate_policy(&strict, &patch),
             PolicyVerdict::RequireHumanApproval(_)
         ));
         assert!(matches!(
-            evaluate_policy(&strict, &allowed_cmd, None),
+            evaluate_policy(&strict, &allowed_cmd),
             PolicyVerdict::RequireHumanApproval(_)
         ));
 
         // CautiousAutoApprove auto-approves patches & allowlisted commands, but NOT non-allowlisted commands
         let cautious = cfg_with_root(false, ApprovalMode::CautiousAutoApprove);
         assert_eq!(
-            evaluate_policy(&cautious, &patch, Some(0.05)),
+            evaluate_policy(&cautious, &patch),
             PolicyVerdict::AutoApprove
         );
         assert_eq!(
-            evaluate_policy(&cautious, &allowed_cmd, None),
+            evaluate_policy(&cautious, &allowed_cmd),
             PolicyVerdict::AutoApprove
         );
         assert!(matches!(
-            evaluate_policy(&cautious, &custom_cmd, None),
+            evaluate_policy(&cautious, &custom_cmd),
             PolicyVerdict::RequireHumanApproval(_)
-        ));
-        // Over spend cap is a HardBlock
-        assert!(matches!(
-            evaluate_policy(&cautious, &patch, Some(99.0)),
-            PolicyVerdict::HardBlock(_)
         ));
     }
 }

@@ -9,3 +9,5 @@ rotated-credentials.txt
 .env
 .DS_Store
 Thumbs.db
+THEME.md
+/archive/

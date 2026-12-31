@@ -369,6 +369,79 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, HarnessError> {
     Ok(out)
 }
 
+/// Apply an exact unique substring replacement, preserving CRLF line endings when present.
+pub fn apply_unique_search_replace(
+    content: &str,
+    old_block: &str,
+    new_block: &str,
+) -> Result<String, HarnessError> {
+    if old_block.is_empty() {
+        return Err(HarnessError::BadRequest(
+            "old_block must not be empty".to_string(),
+        ));
+    }
+    let count = content.matches(old_block).count();
+    if count == 1 {
+        return Ok(content.replacen(old_block, new_block, 1));
+    }
+    if count > 1 {
+        return Err(HarnessError::BadRequest(format!(
+            "old_block matched {count} times; must match uniquely (use more context or replace_lines)"
+        )));
+    }
+    if content.contains("\r\n") {
+        let crlf_old = old_block.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf_count = content.matches(&crlf_old).count();
+        if crlf_count == 1 {
+            let crlf_new = new_block.replace("\r\n", "\n").replace('\n', "\r\n");
+            return Ok(content.replacen(&crlf_old, &crlf_new, 1));
+        }
+        if crlf_count > 1 {
+            return Err(HarnessError::BadRequest(format!(
+                "old_block matched {crlf_count} times; must match uniquely (use more context or replace_lines)"
+            )));
+        }
+    }
+    Err(HarnessError::BadRequest(
+        "old_block not found in target file".to_string(),
+    ))
+}
+
+/// Replace a 1-indexed inclusive line range `[start_line, end_line]`, preserving CRLF/LF.
+pub fn apply_replace_lines(
+    content: &str,
+    start_line: usize,
+    end_line: usize,
+    new_content: &str,
+) -> Result<String, HarnessError> {
+    if start_line == 0 || end_line < start_line {
+        return Err(HarnessError::BadRequest(
+            "start_line must be >= 1 and end_line >= start_line".to_string(),
+        ));
+    }
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = content.ends_with('\n');
+    let mut lines: Vec<&str> = content.lines().collect();
+    if start_line > lines.len() {
+        return Err(HarnessError::BadRequest(format!(
+            "start_line {start_line} exceeds file line count ({})",
+            lines.len()
+        )));
+    }
+    let clamped_end = end_line.min(lines.len());
+    let replacement: Vec<&str> = if new_content.is_empty() {
+        Vec::new()
+    } else {
+        new_content.lines().collect()
+    };
+    lines.splice((start_line - 1)..clamped_end, replacement);
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.ends_with(eol) {
+        out.push_str(eol);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +502,24 @@ mod tests {
         assert!(base64_decode("abc").is_err());
         assert!(base64_decode("ab$d").is_err());
         assert!(base64_decode("a=cd").is_err());
+    }
+
+    #[test]
+    fn search_replace_requires_unique_match_and_preserves_crlf() {
+        let src = "let a = 1;\nlet b = 2;\n";
+        let ok = apply_unique_search_replace(src, "let a = 1;", "let a = 10;").unwrap();
+        assert_eq!(ok, "let a = 10;\nlet b = 2;\n");
+
+        let dup = "let x = 1;\nlet x = 1;\n";
+        assert!(apply_unique_search_replace(dup, "let x = 1;", "let x = 2;").is_err());
+        assert!(apply_unique_search_replace(src, "missing", "x").is_err());
+
+        let crlf_src = "line1\r\nline2\r\nline3\r\n";
+        let sr_out =
+            apply_unique_search_replace(crlf_src, "line1\nline2", "line1\nline2_mod").unwrap();
+        assert_eq!(sr_out, "line1\r\nline2_mod\r\nline3\r\n");
+
+        let rl_out = apply_replace_lines(crlf_src, 2, 2, "new2\nnew2b").unwrap();
+        assert_eq!(rl_out, "line1\r\nnew2\r\nnew2b\r\nline3\r\n");
     }
 }

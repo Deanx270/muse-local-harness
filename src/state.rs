@@ -67,30 +67,11 @@ impl AppState {
         FsJail::new(cfg.roots, cfg.limits)
     }
 
-    pub fn execution_mode(&self) -> &'static str {
-        let cfg = self.config_snapshot();
-        let has_key = self
-            .secrets
-            .read()
-            .expect("secrets rwlock poisoned")
-            .effective_worker_api_key()
-            .is_some();
-        if has_key || cfg.worker.allow_no_key_local {
-            "API_WORKER"
-        } else {
-            "MANUAL_HANDOFF"
-        }
-    }
-
-    /// Gate an action through the tiered approval policy. If human approval is required,
+    /// Gate an action through the approval policy. If human approval is required,
     /// enqueues the item in `ApprovalQueue` and awaits the human decision.
-    pub async fn gate_action(
-        &self,
-        action: ApprovalAction,
-        projected_cost_usd: Option<f64>,
-    ) -> Result<(), HarnessError> {
+    pub async fn gate_action(&self, action: ApprovalAction) -> Result<(), HarnessError> {
         let cfg = self.config_snapshot();
-        match evaluate_policy(&cfg, &action, projected_cost_usd) {
+        match evaluate_policy(&cfg, &action) {
             PolicyVerdict::AutoApprove => Ok(()),
             PolicyVerdict::HardBlock(reason) => {
                 self.audit.log(
