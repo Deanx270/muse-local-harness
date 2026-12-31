@@ -1,194 +1,984 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-accent="muse">
 <head>
 <meta charset="utf-8">
-<link rel="icon" type="image/png" href="/assets/logo.png">
-<title>Muse Local Harness — Human Admin Control Panel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/assets/logo-muse-dark.png" id="favicon-link">
+<title>Muse Local Harness — Admin</title>
+<script>
+(function() {
+  try {
+    var a = localStorage.getItem('mlh_accent');
+    if (a === 'rust' || a === 'muse') document.documentElement.setAttribute('data-accent', a);
+    var t = localStorage.getItem('mlh_theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {}
+})();
+</script>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 20px auto; padding: 0 16px; line-height: 1.45; }
-  .card { border: 1px solid #8884; border-radius: 8px; padding: 16px; margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-  .banner-warn { background: #fff3cd; color: #5c3c00; border: 1px solid #ffca2c; padding: 12px; border-radius: 8px; margin-bottom: 16px; }
-  .danger { background: #b00020; color: #fff; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-weight: 600; }
-  .primary { background: #0b57d0; color: #fff; border: none; padding: 8px 14px; border-radius: 5px; cursor: pointer; font-weight: 600; }
-  .secondary { padding: 7px 12px; border-radius: 5px; cursor: pointer; }
-  label { display: block; font-weight: 600; margin-top: 8px; font-size: 0.92rem; }
-  input, select, textarea { width: 100%; padding: 7px; margin-top: 4px; box-sizing: border-box; }
-  pre { background: #1e1e1e12; border: 1px solid #8884; padding: 10px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; max-height: 360px; overflow-y: auto; font-size: 0.88rem; }
-  .diff-add { color: #116329; background: #dafbe1; display: block; }
-  .diff-del { color: #82071e; background: #ffebe9; display: block; }
-  .diff-hdr { color: #0550ae; font-weight: 600; display: block; }
-  .diff-ctx { display: block; }
-  .pill-bar { display: inline-flex; gap: 4px; border: 1px solid #8886; border-radius: 999px; padding: 3px; background: #1e1e1e10; }
-  .pill-btn { background: transparent; color: inherit; border: none; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.85rem; }
-  .pill-btn.active { background: #0b57d0; color: #fff; }
-  .pill-btn.turbo.active { background: #b45309; color: #fff; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; border: 1px solid #8886; }
-  .badge-ok { background: #dafbe1; color: #116329; border-color: #11632966; }
-  .hidden { display: none; }
-  dialog { max-width: 480px; border-radius: 8px; border: 1px solid #8886; padding: 20px; }
+  :root {
+    color-scheme: light dark;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px;
+    --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-pill: 999px;
+    --font-sans: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+    --ok-bg: #dcfce7; --ok-fg: #166534;
+    --warn-bg: #fef9c3; --warn-fg: #854d0e;
+    --turbo-bg: #fef3c7; --turbo-fg: #92400e;
+    --err-bg: #fee2e2; --err-fg: #991b1b;
+    --info-bg: #e8effd; --info-fg: #1e40af;
+    --diff-add-bg: #e6f6ec; --diff-add-fg: #14532d;
+    --diff-del-bg: #fbe9e7; --diff-del-fg: #7f1d1d;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+
+    /* Default: Muse Light */
+    --bg-canvas: #f6f7f9;
+    --bg-sidebar: #eceff4;
+    --bg-surface: #ffffff;
+    --bg-subtle: #eff2f6;
+    --border-subtle: #dce1e8;
+    --border-strong: #7a8291;
+    --text-primary: #16181d;
+    --text-secondary: #4b5260;
+    --accent: #0056cc;
+    --accent-hover: #00429e;
+    --on-accent: #ffffff;
+    --accent-text: #0056cc;
+    --accent-soft: #e6f0ff;
+  }
+
+  :root[data-accent="rust"] {
+    --bg-canvas: #f7f7f5;
+    --bg-sidebar: #efeeeb;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f1f0ec;
+    --border-subtle: #dddbd5;
+    --border-strong: #85827a;
+    --text-primary: #1a1a18;
+    --text-secondary: #57554e;
+    --accent: #c2410c;
+    --accent-hover: #9a3412;
+    --on-accent: #ffffff;
+    --accent-text: #b83d0b;
+    --accent-soft: #fdece4;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ok-bg: #163020; --ok-fg: #86efac;
+      --warn-bg: #332611; --warn-fg: #fcd34d;
+      --turbo-bg: #332611; --turbo-fg: #fde68a;
+      --err-bg: #381b1b; --err-fg: #fca5a5;
+      --info-bg: #17253b; --info-fg: #93c5fd;
+      --diff-add-bg: #172c20; --diff-add-fg: #b7f0c9;
+      --diff-del-bg: #331a1a; --diff-del-fg: #fecaca;
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+
+      --bg-canvas: #141518;
+      --bg-sidebar: #191b1f;
+      --bg-surface: #1f2126;
+      --bg-subtle: #272a31;
+      --border-subtle: #2f333b;
+      --border-strong: #6d7585;
+      --text-primary: #eceef2;
+      --text-secondary: #9ea5b3;
+      --accent: #4c9aff;
+      --accent-hover: #74b1ff;
+      --on-accent: #0f141e;
+      --accent-text: #66a8ff;
+      --accent-soft: #17273d;
+    }
+    :root[data-accent="rust"]:not([data-theme="light"]) {
+      --bg-canvas: #161615;
+      --bg-sidebar: #1c1c1a;
+      --bg-surface: #21211f;
+      --bg-subtle: #292926;
+      --border-subtle: #333330;
+      --border-strong: #6e6d66;
+      --text-primary: #ecece8;
+      --text-secondary: #a3a199;
+      --accent: #f06a2b;
+      --accent-hover: #f5834b;
+      --on-accent: #161615;
+      --accent-text: #f5834b;
+      --accent-soft: #332017;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --ok-bg: #163020; --ok-fg: #86efac;
+    --warn-bg: #332611; --warn-fg: #fcd34d;
+    --turbo-bg: #332611; --turbo-fg: #fde68a;
+    --err-bg: #381b1b; --err-fg: #fca5a5;
+    --info-bg: #17253b; --info-fg: #93c5fd;
+    --diff-add-bg: #172c20; --diff-add-fg: #b7f0c9;
+    --diff-del-bg: #331a1a; --diff-del-fg: #fecaca;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+
+    --bg-canvas: #141518;
+    --bg-sidebar: #191b1f;
+    --bg-surface: #1f2126;
+    --bg-subtle: #272a31;
+    --border-subtle: #2f333b;
+    --border-strong: #6d7585;
+    --text-primary: #eceef2;
+    --text-secondary: #9ea5b3;
+    --accent: #4c9aff;
+    --accent-hover: #74b1ff;
+    --on-accent: #0f141e;
+    --accent-text: #66a8ff;
+    --accent-soft: #17273d;
+  }
+
+  :root[data-accent="rust"][data-theme="dark"] {
+    --bg-canvas: #161615;
+    --bg-sidebar: #1c1c1a;
+    --bg-surface: #21211f;
+    --bg-subtle: #292926;
+    --border-subtle: #333330;
+    --border-strong: #6e6d66;
+    --text-primary: #ecece8;
+    --text-secondary: #a3a199;
+    --accent: #f06a2b;
+    --accent-hover: #f5834b;
+    --on-accent: #161615;
+    --accent-text: #f5834b;
+    --accent-soft: #332017;
+  }
+
+  :root[data-theme="light"] { color-scheme: light; }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  .mono { font-family: var(--font-mono); font-size: 12px; }
+  .tabnum { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Top Bar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    padding: 10px var(--sp-4);
+    background: var(--bg-canvas);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+  .brand-logo { width: 24px; height: 24px; border-radius: 6px; display: block; flex-shrink: 0; }
+  .slash { color: var(--text-secondary); opacity: 0.6; }
+
+  /* Shell */
+  .shell { display: flex; flex: 1; min-height: 0; }
+  .sidebar {
+    width: 212px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .nav { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    width: 100%;
+    padding: 8px 12px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .nav-item:hover { background: var(--bg-subtle); color: var(--text-primary); }
+  .nav-item[aria-current="page"] {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-weight: 600;
+    border-color: var(--border-subtle);
+    box-shadow: var(--shadow-sm);
+  }
+  .sidebar-footer {
+    padding: var(--sp-3);
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .status-line { display: flex; align-items: center; gap: 7px; color: var(--text-primary); font-weight: 500; }
+  .dot-ok { width: 8px; height: 8px; border-radius: 50%; background: var(--ok-fg); flex-shrink: 0; }
+
+  .main {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-surface);
+    display: flex;
+    flex-direction: column;
+  }
+  .pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .pane-scroll { padding: var(--sp-4) var(--sp-5); max-width: 960px; display: flex; flex-direction: column; gap: var(--sp-6); }
+
+  /* Buttons & Inputs */
+  .btn {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    min-height: 30px;
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color 120ms ease, border-color 120ms ease;
+    white-space: nowrap;
+  }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--on-accent); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-secondary { background: var(--bg-surface); color: var(--text-primary); border-color: var(--border-subtle); }
+  .btn-secondary:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--border-strong); }
+  .btn-danger {
+    background: var(--bg-surface);
+    color: var(--err-fg);
+    border-color: color-mix(in srgb, var(--err-fg) 34%, var(--border-subtle));
+  }
+  .btn-danger:hover:not(:disabled) { background: var(--err-bg); }
+  .btn-full { width: 100%; }
+
+  .input, .select, .textarea {
+    font: inherit;
+    font-size: 13px;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-sm);
+    padding: 6px 10px;
+    min-height: 32px;
+  }
+  .input:hover, .select:hover, .textarea:hover { border-color: var(--border-strong); }
+  .input::placeholder, .textarea::placeholder { color: var(--text-secondary); opacity: 0.85; }
+  .textarea { width: 100%; resize: vertical; font-family: var(--font-mono); font-size: 12px; }
+  .select-compact { font-size: 12px; font-weight: 500; padding: 4px 8px; min-height: 28px; }
+
+  /* Segmented mode control */
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    gap: 2px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-sm);
+  }
+  .seg-btn {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border: none;
+    border-radius: var(--r-xs);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .seg-btn:hover { color: var(--text-primary); }
+  .seg-btn[aria-pressed="true"] { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm); }
+  .seg-btn.turbo[aria-pressed="true"] { background: var(--turbo-bg); color: var(--turbo-fg); }
+
+  /* Pills & Callouts */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--r-pill);
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+  .pill-ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid color-mix(in srgb, var(--ok-fg) 24%, transparent); }
+  .pill-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid color-mix(in srgb, var(--warn-fg) 24%, transparent); }
+  .pill-err { background: var(--err-bg); color: var(--err-fg); border: 1px solid color-mix(in srgb, var(--err-fg) 24%, transparent); }
+  .pill-neutral { background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border-subtle); }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: var(--r-xs);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .chip-pill { border-radius: var(--r-pill); padding: 2px 6px 2px 10px; }
+  .chip-rm {
+    background: none; border: none; color: var(--text-secondary); cursor: pointer;
+    font-size: 14px; line-height: 1; padding: 0 2px; border-radius: var(--r-pill);
+  }
+  .chip-rm:hover { color: var(--text-primary); }
+
+  .callout {
+    margin: var(--sp-3) var(--sp-4) 0;
+    padding: var(--sp-3) 14px;
+    border-radius: var(--r-md);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .callout-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid color-mix(in srgb, var(--warn-fg) 28%, transparent); }
+  .callout-info { background: var(--info-bg); color: var(--info-fg); border: 1px solid color-mix(in srgb, var(--info-fg) 26%, transparent); }
+  .callout-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+  .callout-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+  /* Changes Subheader & Master-Detail */
+  .subhead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .subhead-title { font-size: 14px; font-weight: 600; margin: 0; }
+  .subhead-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: 12px; color: var(--text-secondary); }
+  .subhead-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+
+  .changes-split {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    margin-top: var(--sp-3);
+    border-top: 1px solid var(--border-subtle);
+  }
+  .file-pane {
+    width: 288px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border-subtle);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .file-row {
+    width: 100%;
+    padding: 10px 14px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-primary);
+    transition: background-color 100ms ease;
+  }
+  .file-row:hover { background: var(--bg-subtle); }
+  .file-row[aria-selected="true"] { background: var(--accent-soft); }
+  .file-row-left { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+  .file-path { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .st-add { color: var(--ok-fg); font-family: var(--font-mono); font-weight: 700; width: 14px; flex-shrink: 0; }
+  .st-mod { color: var(--warn-fg); font-family: var(--font-mono); font-weight: 700; width: 14px; flex-shrink: 0; }
+  .st-del { color: var(--err-fg); font-family: var(--font-mono); font-weight: 700; width: 14px; flex-shrink: 0; }
+
+  .staged-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    list-style: none;
+  }
+  .staged-summary::-webkit-details-marker { display: none; }
+  details[open] > summary .chev { transform: rotate(90deg); }
+  .chev { display: inline-block; transition: transform 140ms ease; margin-right: 6px; }
+
+  .diff-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .diff-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 9px var(--sp-4);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .diff-body {
+    flex: 1;
+    overflow: auto;
+    padding: var(--sp-3);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    margin: 0;
+  }
+  .diff-line { display: block; white-space: pre-wrap; word-break: break-word; padding: 1px 8px; border-radius: 3px; }
+  .diff-add { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+  .diff-del { background: var(--diff-del-bg); color: var(--diff-del-fg); }
+  .diff-hdr { background: var(--info-bg); color: var(--info-fg); margin: 4px 0; }
+  .diff-ctx { color: var(--text-primary); }
+
+  .commit-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    background: var(--bg-canvas);
+    border-top: 1px solid var(--border-subtle);
+  }
+  .commit-bar .input { flex: 1; min-width: 220px; }
+
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 48px 24px;
+    text-align: center;
+    gap: 6px;
+  }
+  .empty-state h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .empty-state p { margin: 0; font-size: 13px; color: var(--text-secondary); max-width: 400px; }
+
+  /* Lists, Tables, Settings */
+  .section { display: flex; flex-direction: column; gap: var(--sp-3); padding-bottom: var(--sp-5); border-bottom: 1px solid var(--border-subtle); }
+  .section:last-child { border-bottom: none; padding-bottom: 0; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+  .section h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .section-desc { margin: 2px 0 0; font-size: 12px; color: var(--text-secondary); }
+
+  .list-frame { border: 1px solid var(--border-subtle); border-radius: var(--r-md); overflow: hidden; }
+  .list-row { padding: 12px 14px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--sp-2); }
+  .list-row:last-child { border-bottom: none; }
+  .list-row-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+  .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+  .log-box {
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-sm);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--text-primary);
+  }
+
+  .table-wrap { border: 1px solid var(--border-subtle); border-radius: var(--r-md); overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 480px; }
+  thead { background: var(--bg-subtle); color: var(--text-secondary); }
+  th { text-align: left; font-weight: 500; padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); }
+  td { padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); }
+  tbody tr:last-child td { border-bottom: none; }
+  .td-right { text-align: right; }
+
+  .setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); padding: 4px 0; }
+  .setting-label { font-size: 13px; font-weight: 500; }
+  .setting-desc { font-size: 12px; color: var(--text-secondary); }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; }
+
+  /* Switch */
+  .switch {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: var(--r-pill);
+    background: var(--border-strong);
+    border: none;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    transition: background-color 140ms ease;
+  }
+  .switch[aria-checked="true"] { background: var(--accent); }
+  .switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--bg-surface);
+    transition: transform 140ms ease;
+  }
+  .switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .disclosure-body { margin-top: var(--sp-3); padding-left: var(--sp-4); border-left: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .disclosure-trigger { font-size: 12px; font-weight: 500; color: var(--text-secondary); cursor: pointer; list-style: none; }
+  .disclosure-trigger:hover { color: var(--text-primary); }
+  .disclosure-trigger::-webkit-details-marker { display: none; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    padding: 9px 14px;
+    border-radius: var(--r-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-sm);
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+    z-index: 40;
+    max-width: 380px;
+  }
+  .toast.show { opacity: 1; }
+  .toast.err { background: var(--err-bg); color: var(--err-fg); border-color: color-mix(in srgb, var(--err-fg) 40%, transparent); }
+
+  /* Dialog */
+  dialog {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-md);
+    padding: var(--sp-5);
+    width: min(560px, calc(100vw - 24px));
+    box-shadow: var(--shadow-sm);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+  dialog h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+  dialog p { margin: 0 0 14px; font-size: 13px; color: var(--text-secondary); }
+  .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-4); }
+
+  @media (max-width: 1024px) {
+    .changes-split { flex-direction: column; }
+    .file-pane { width: 100%; max-height: 240px; border-right: none; border-bottom: 1px solid var(--border-subtle); }
+  }
+  @media (max-width: 767px) {
+    .shell { flex-direction: column; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border-subtle); }
+    .nav { flex-direction: row; overflow-x: auto; white-space: nowrap; }
+    .nav-item { width: auto; }
+    .sidebar-footer { display: none; }
+    .grid-2 { grid-template-columns: 1fr; }
+    .pane-scroll { padding: var(--sp-4); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
 </style>
 </head>
 <body>
-<header style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-  <div>
-    <h1 style="margin:0; display:flex; align-items:center; gap:10px;"><img src="/assets/logo.png" alt="Muse Local Harness" width="36" height="36" style="border-radius:8px; vertical-align:middle;"> Muse Local Harness — Human Admin Control Panel</h1>
-    <p style="margin:4px 0;">
-      <strong>Mode:</strong> <span id="adm-mode">-</span> |
-      <strong>Read-Only:</strong> <span id="adm-ro">-</span> |
-      <strong>Policy:</strong> <span id="adm-policy">-</span> |
-      <strong>Active Cost:</strong> $<span id="adm-cost">0.0000</span>
-    </p>
-  </div>
-  <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-    <div class="pill-bar" role="group" aria-label="Permission Mode">
-      <button type="button" class="pill-btn" data-mode="strict" title="Ask before every patch, upload, and command">Request Review</button>
-      <button type="button" class="pill-btn" data-mode="cautious_auto_approve" title="Auto-approve patches & allowlisted commands">Auto</button>
-      <button type="button" class="pill-btn turbo" data-mode="turbo" title="Auto-approve patches, copies & non-destructive commands inside project root">Turbo</button>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="brand">
+      <span id="header-logo"></span>
+      <span>Muse Local Harness</span>
     </div>
-    <button type="button" id="kill-btn" class="danger">Kill Active Job</button>
+    <span class="slash" aria-hidden="true">/</span>
+    <label for="root-select" class="sr-only">Active project</label>
+    <select id="root-select" class="select select-compact"></select>
+  </div>
+  <div class="topbar-right">
+    <div class="seg" role="group" aria-label="Permission mode">
+      <button type="button" class="seg-btn" data-mode="strict" aria-pressed="false" title="Ask before edits, uploads, and commands">Review</button>
+      <button type="button" class="seg-btn" data-mode="cautious_auto_approve" aria-pressed="false" title="Auto-approve patches and allowlisted commands">Auto</button>
+      <button type="button" class="seg-btn turbo" data-mode="turbo" aria-pressed="false" title="Auto-approve non-destructive actions inside project roots">Turbo</button>
+    </div>
+    <button type="button" id="kill-btn" class="btn btn-secondary">Stop all</button>
   </div>
 </header>
 
-<div id="dns-warning-banner" class="banner-warn hidden"></div>
-
-<section class="card" id="manual-handoff-section">
-  <h2>Tier 2 Escalation / Manual Handoff Inbox ($0 Mode A)</h2>
-  <div id="handoff-empty">No task currently waiting for manual handoff.</div>
-  <div id="handoff-active" class="hidden">
-    <p><strong>Task ID:</strong> <span id="mh-task-id"></span> | <strong>Root:</strong> <span id="mh-root"></span></p>
-    <button type="button" id="mh-copy-btn" class="primary">Copy Brief to Clipboard</button>
-    <span id="mh-copy-msg" style="margin-left:8px;"></span>
-    <pre id="mh-brief"></pre>
-    <label for="mh-notes">Optional Operator Notes</label>
-    <textarea id="mh-notes" rows="3" placeholder="Notes on changes made..."></textarea>
-    <button type="button" id="mh-complete-btn" class="primary" style="margin-top:8px;">Capture Git Diff &amp; Verify</button>
-  </div>
-</section>
-
-<section class="card" id="escalation-section" class="hidden">
-  <h2>Tier 3 Frontier Escalation Brief (3-Strike / Unresolved)</h2>
-  <div id="escalation-empty">No escalated tasks.</div>
-  <div id="escalation-active" class="hidden">
-    <button type="button" id="esc-copy-btn" class="primary">Copy ESCALATION.md</button>
-    <pre id="esc-content"></pre>
-  </div>
-</section>
-
-<section class="card">
-  <h2>Approval Queue</h2>
-  <div id="approvals-list">Loading...</div>
-</section>
-
-<section class="card">
-  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-    <h2 style="margin:0;">Review Working Tree Changes</h2>
-    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-      <select id="rev-root" style="width:auto; min-width:140px; margin-top:0;"></select>
-      <span class="badge">Branch: <span id="rev-branch">-</span></span>
-      <button type="button" id="rev-refresh-btn" class="secondary">Refresh Changes</button>
-      <button type="button" id="rev-accept-all-btn" class="primary">Accept All (Stage)</button>
-      <button type="button" id="rev-revert-all-btn" class="danger">Revert All Tracked</button>
+<div class="shell">
+  <aside class="sidebar">
+    <nav class="nav" aria-label="Admin sections">
+      <button type="button" class="nav-item" data-tab="changes" aria-current="page">
+        <span>Changes</span>
+        <span id="nav-changes-badge" class="pill pill-warn tabnum hidden">0</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="servers">
+        <span>Servers</span>
+        <span id="nav-servers-badge" class="pill pill-neutral tabnum hidden">0</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="projects">
+        <span>Projects</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="settings">
+        <span>Settings</span>
+      </button>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="status-line"><span class="dot-ok" aria-hidden="true"></span><span id="sidebar-status">Ready</span></div>
+      <div id="sidebar-connector" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Loopback only</div>
+      <div class="tabnum">Admin: 127.0.0.1:18791</div>
+      <button type="button" id="sidebar-handoff-btn" class="btn btn-secondary btn-full">Create handoff</button>
     </div>
-  </div>
-  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px;">
-    <input type="text" id="rev-commit-msg" placeholder="Commit message for accepted (staged) files..." style="flex:1; min-width:220px; margin-top:0;">
-    <button type="button" id="rev-commit-btn" class="primary">Commit Staged</button>
-  </div>
-  <p id="rev-msg" style="margin:6px 0;"></p>
-  <div id="rev-files">Click Refresh Changes or select a root.</div>
-</section>
+  </aside>
 
-<div class="grid">
-  <section class="card">
-    <h2>Safety Policy &amp; Project Roots</h2>
-    <label><input type="checkbox" id="cfg-read-only" style="width:auto;"> Safe Read-Only Mode (blocks all writes)</label>
-    <label for="cfg-approval-mode">Approval Mode</label>
-    <select id="cfg-approval-mode">
-      <option value="strict">Strict (Default — ask before writes/commands/worker)</option>
-      <option value="cautious_auto_approve">Cautious Auto-Approve</option>
-      <option value="turbo">Turbo (Auto-approve project edits, copies &amp; non-destructive commands)</option>
-    </select>
-    <label><input type="checkbox" id="cfg-turbo-push-approval" style="width:auto;"> In Turbo mode, still require approval before <code>git push</code></label>
-    <label for="cfg-roots">Named Project Roots (one per line: <code>name=C:\path\to\repo</code>)</label>
-    <textarea id="cfg-roots" rows="4" placeholder="myproj=E:\Documents\Personal Programs\myproj"></textarea>
-    <label><input type="checkbox" id="cfg-allow-external-always" style="width:auto;"> Always Approve External Reference Fetches (Read-Only Outside Project Roots)</label>
-    <label for="cfg-external-roots">Always-Allowed External Reference Folders (Read-Only, one path per line)</label>
-    <textarea id="cfg-external-roots" rows="3" placeholder="E:\Downloads\balls"></textarea>
-    <label for="cfg-tailscale-bind">Optional Tailscale Agent Bind (e.g. <code>100.x.x.x:18790</code>, restart daemon to apply; Admin stays strictly <code>127.0.0.1</code>)</label>
-    <input type="text" id="cfg-tailscale-bind" placeholder="Leave blank for loopback/musebridge.local only">
-    <label for="cfg-extra-hosts">Optional Extra Agent Hostnames (MagicDNS FQDN, comma/newline separated, e.g. <code>dean.tail37666f.ts.net</code>)</label>
-    <input type="text" id="cfg-extra-hosts" placeholder="e.g. dean.tail37666f.ts.net">
-    <label for="cfg-allowlist">Allowlisted Commands (one prefix per line)</label>
-    <textarea id="cfg-allowlist" rows="4"></textarea>
-    <button type="button" id="save-policy-btn" class="primary" style="margin-top:10px;">Save Policy &amp; Roots</button>
-    <p id="policy-save-msg"></p>
-  </section>
+  <main class="main">
+    <!-- TAB 1: CHANGES -->
+    <section id="tab-changes" class="pane" aria-label="Working tree changes">
+      <div id="dns-warning-banner" class="callout callout-warn hidden"></div>
 
-  <section class="card">
-    <h2>Optional Built-in Worker API &amp; Graphify</h2>
-    <p><strong>Configured Key:</strong> <span id="key-masked">(none — Manual Handoff Mode)</span></p>
-    <label for="worker-key-input">Worker API Key (saved only to secrets.json; never returned)</label>
-    <input type="password" id="worker-key-input" placeholder="Paste API key or leave blank">
-    <div style="display:flex; gap:8px; margin-top:8px;">
-      <button type="button" id="save-key-btn" class="primary">Save API Key</button>
-      <button type="button" id="clear-key-btn" class="secondary">Clear Key ($0 Manual Mode)</button>
-    </div>
-    <label for="cfg-base-url">Base URL</label>
-    <input type="text" id="cfg-base-url" value="https://api.deepseek.com/v1">
-    <label for="cfg-model">Model</label>
-    <input type="text" id="cfg-model" value="deepseek-flash">
-    <div class="grid">
-      <div>
-        <label for="cfg-effort">Default Reasoning Effort</label>
-        <select id="cfg-effort">
-          <option value="none">none (thinking disabled)</option>
-          <option value="low">low</option>
-          <option value="high">high</option>
-          <option value="max">max</option>
-        </select>
+      <div class="subhead">
+        <div class="subhead-meta">
+          <h1 class="subhead-title">Working tree</h1>
+          <span id="rev-branch" class="chip">-</span>
+          <span id="rev-summary" class="tabnum">Loading...</span>
+        </div>
+        <div class="subhead-actions">
+          <button type="button" id="rev-refresh-btn" class="btn btn-secondary">Refresh</button>
+          <button type="button" id="rev-accept-all-btn" class="btn btn-primary">Accept all</button>
+          <button type="button" id="rev-revert-all-btn" class="btn btn-danger">Revert tracked</button>
+        </div>
       </div>
-      <div>
-        <label for="cfg-max-cost">Hard Cap (USD)</label>
-        <input type="number" id="cfg-max-cost" step="0.01" min="0.01" value="0.25">
+
+      <div id="stuck-container"></div>
+      <div id="approvals-container"></div>
+
+      <div id="changes-empty" class="empty-state hidden">
+        <h3>Working tree is clean</h3>
+        <p id="changes-empty-desc">When Muse edits files or writes scripts in this project, diffs will appear here for review.</p>
       </div>
-    </div>
-    <label><input type="checkbox" id="cfg-allow-nokey" style="width:auto;"> Allow no-key local endpoint (e.g. Ollama)</label>
-    <label><input type="checkbox" id="cfg-graphify-enabled" style="width:auto;"> Enable Graphify tools &amp; auto-update (<code>graphify</code> on PATH: <span id="graphify-on-path">checking...</span>)</label>
-    <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
-      <button type="button" id="save-worker-btn" class="primary">Save Worker &amp; Graphify Settings</button>
-      <button type="button" id="rotate-creds-btn" class="secondary">Rotate Agent Credentials</button>
-    </div>
-    <p id="worker-save-msg"></p>
-  </section>
+
+      <div id="changes-split" class="changes-split hidden">
+        <div class="file-pane">
+          <div id="file-list-unreviewed"></div>
+          <details id="staged-group" class="hidden">
+            <summary class="staged-summary">
+              <span><span class="chev" aria-hidden="true">&#9656;</span><span id="staged-count-label">Accepted (staged)</span></span>
+              <span class="pill pill-ok">Ready</span>
+            </summary>
+            <div id="file-list-staged"></div>
+          </details>
+        </div>
+        <div class="diff-pane">
+          <div class="diff-header">
+            <div class="row-meta" style="min-width:0;">
+              <span id="diff-file-path" class="mono" style="font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">-</span>
+              <span id="diff-file-badge" class="pill pill-neutral">Modified</span>
+            </div>
+            <div class="row-meta">
+              <button type="button" id="diff-accept-btn" class="btn btn-primary">Accept file</button>
+              <button type="button" id="diff-revert-btn" class="btn btn-danger">Revert</button>
+            </div>
+          </div>
+          <div id="diff-body" class="diff-body"></div>
+        </div>
+      </div>
+
+      <div id="commit-bar" class="commit-bar hidden">
+        <label for="commit-msg" class="sr-only">Commit message</label>
+        <input id="commit-msg" type="text" class="input" placeholder="Commit message for accepted (staged) files...">
+        <button type="button" id="commit-btn" class="btn btn-primary">Commit staged</button>
+      </div>
+    </section>
+
+    <!-- TAB 2: SERVERS -->
+    <section id="tab-servers" class="pane hidden" aria-label="Managed dev servers and recent commands">
+      <div class="pane-scroll">
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>Managed dev servers</h2>
+              <p class="section-desc">Run inside Windows Job Objects so process trees stop cleanly on Stop or Quit.</p>
+            </div>
+            <button type="button" id="servers-refresh-btn" class="btn btn-secondary">Refresh</button>
+          </div>
+          <div id="servers-list"></div>
+        </div>
+
+        <div class="section">
+          <h2>Recent commands</h2>
+          <div id="runs-container"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PROJECTS -->
+    <section id="tab-projects" class="pane hidden" aria-label="Project roots and external folders">
+      <div class="pane-scroll">
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>Project roots</h2>
+              <p class="section-desc">Only folders listed here can be edited or run by Muse.</p>
+            </div>
+            <button type="button" id="add-project-btn" class="btn btn-primary">Add project</button>
+          </div>
+          <div id="projects-list"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <div>
+              <h2>External reference folders (read-only)</h2>
+              <p class="section-desc">Read or copy assets into a project. <span class="mono">%USERPROFILE%\.muse-harness</span> is always blocked.</p>
+            </div>
+            <label style="display:flex; align-items:center; gap:8px; font-size:12px; font-weight:500; cursor:pointer;">
+              <span>Allow all external reads</span>
+              <button type="button" id="ext-always-switch" role="switch" aria-checked="false" aria-label="Allow all external reads" class="switch"><span class="switch-thumb"></span></button>
+            </label>
+          </div>
+          <div id="ext-roots-list"></div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+            <input id="new-ext-root" type="text" class="input mono" style="flex:1; min-width:220px;" placeholder="Add read-only folder path, e.g. F:\FromE\Downloads">
+            <button type="button" id="add-ext-root-btn" class="btn btn-secondary">Add folder</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SETTINGS -->
+    <section id="tab-settings" class="pane hidden" aria-label="Settings">
+      <div class="pane-scroll" style="max-width:760px;">
+        <div class="section">
+          <h2>Appearance</h2>
+          <div class="grid-2">
+            <label class="field">
+              <span>Accent palette</span>
+              <select id="set-accent" class="select">
+                <option value="muse">Muse (Blue — Default)</option>
+                <option value="rust">Rust (Orange)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Color scheme</span>
+              <select id="set-theme" class="select">
+                <option value="system">System default</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="section">
+          <h2>Safety &amp; permissions</h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Safe read-only mode</div>
+              <div class="setting-desc">Blocks all edits, file creation, uploads, and copies across every project.</div>
+            </div>
+            <button type="button" id="set-ro-switch" role="switch" aria-checked="false" aria-label="Safe read-only mode" class="switch"><span class="switch-thumb"></span></button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Ask before <span class="mono">git push</span> in Turbo mode</div>
+              <div class="setting-desc">Destructive git commands (<span class="mono">push --force</span>, <span class="mono">reset --hard</span>, <span class="mono">clean -f</span>) always ask for approval.</div>
+            </div>
+            <button type="button" id="set-push-switch" role="switch" aria-checked="false" aria-label="Ask before git push in Turbo mode" class="switch"><span class="switch-thumb"></span></button>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
+            <div class="setting-label">Command allowlist <span style="font-weight:400; color:var(--text-secondary); font-size:12px;">(Auto mode)</span></div>
+            <div id="allowlist-chips" class="chips"></div>
+            <div style="display:flex; gap:8px; max-width:340px;">
+              <input id="new-allow-input" type="text" class="input mono" style="flex:1;" placeholder="Add prefix, e.g. npm run">
+              <button type="button" id="add-allow-btn" class="btn btn-secondary">Add</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="section">
+          <h2>Stuck-loop check &amp; progress log</h2>
+          <div class="grid-2">
+            <label class="field">
+              <span>Prompt user after consecutive failures</span>
+              <input id="set-stuck-threshold" type="number" min="1" max="50" class="input tabnum">
+            </label>
+            <label class="field">
+              <span>Default progress filename</span>
+              <input id="set-default-progress" type="text" class="input mono" placeholder="PROGRESS.md">
+            </label>
+          </div>
+          <div>
+            <button type="button" id="save-settings-btn" class="btn btn-primary">Save settings</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <h2>Muse connection</h2>
+          <div class="setting-row" style="flex-wrap:wrap;">
+            <div>
+              <div class="setting-desc">HTTPS Custom Connector URL (Tailscale Serve)</div>
+              <div id="conn-url-display" class="mono" style="font-weight:600; margin-top:2px;">Not configured</div>
+            </div>
+            <div class="row-meta">
+              <button type="button" id="copy-brief-btn" class="btn btn-secondary">Copy brief</button>
+              <button type="button" id="rotate-creds-btn" class="btn btn-secondary">Rotate credentials</button>
+            </div>
+          </div>
+
+          <details>
+            <summary class="disclosure-trigger"><span class="chev" aria-hidden="true">&#9656;</span>Advanced network &amp; activity log</summary>
+            <div class="disclosure-body">
+              <div class="grid-2">
+                <label class="field">
+                  <span>Tailscale bind address</span>
+                  <input id="set-ts-bind" type="text" class="input mono" placeholder="100.x.x.x:18790">
+                </label>
+                <label class="field">
+                  <span>Extra agent hostnames</span>
+                  <input id="set-extra-hosts" type="text" class="input mono" placeholder="machine.tailnet.ts.net">
+                </label>
+              </div>
+              <div>
+                <button type="button" id="save-network-btn" class="btn btn-secondary">Save network settings</button>
+                <span class="setting-desc" style="margin-left:8px;">Restart daemon to apply bind address changes.</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+                <div class="section-head">
+                  <span style="font-size:12px; font-weight:600;">Activity log (audit)</span>
+                  <input id="audit-filter" type="text" class="input" style="width:200px; min-height:28px; font-size:12px;" placeholder="Filter events...">
+                </div>
+                <pre id="audit-pre" class="log-box" style="max-height:220px;">Loading...</pre>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
 </div>
 
-<section class="card">
-  <h2>Tasks &amp; Audit Log Tail</h2>
-  <label for="audit-filter">Filter Audit Events</label>
-  <input type="text" id="audit-filter" placeholder="Filter by event_type, surface, or outcome...">
-  <pre id="tasks-pre"></pre>
-  <pre id="audit-pre"></pre>
-</section>
+<!-- Dialog: Add / Edit Project -->
+<dialog id="project-dialog">
+  <h3 id="proj-dlg-title">Add project</h3>
+  <p>Whitelisted local repository path that Muse can inspect, edit, and run commands inside.</p>
+  <form id="proj-form" style="display:flex; flex-direction:column; gap:12px;">
+    <label class="field">
+      <span>Short name</span>
+      <input id="proj-name-input" type="text" class="input mono" required placeholder="my-app">
+    </label>
+    <label class="field">
+      <span>Local folder path</span>
+      <input id="proj-path-input" type="text" class="input mono" required placeholder="F:\FromE\Documents\Personal Programs\my-app">
+    </label>
+    <div class="grid-2">
+      <label class="field">
+        <span>Progress log behavior</span>
+        <select id="proj-prog-mode" class="select">
+          <option value="ask">Ask Muse on setup</option>
+          <option value="enabled">Append after each change</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Progress filename</span>
+        <input id="proj-prog-file" type="text" class="input mono" placeholder="PROGRESS.md">
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="proj-cancel-btn" class="btn btn-secondary">Cancel</button>
+      <button type="submit" class="btn btn-primary">Save project</button>
+    </div>
+  </form>
+</dialog>
 
-<dialog id="cautious-modal">
-  <h3>Confirm Cautious Auto-Approve</h3>
-  <p>Enabling <strong>Cautious Auto-Approve</strong> will automatically approve allowlisted commands and worker file patches inside whitelisted roots under your USD spend cap.</p>
-  <p>Backend hard blocks remain enforced: file deletions, path escapes, <code>read_only</code> writes, and non-allowlisted commands still require manual approval or are blocked.</p>
-  <div style="display:flex; gap:10px; justify-content:flex-end;">
-    <button type="button" id="modal-cancel" class="secondary">Cancel</button>
-    <button type="button" id="modal-confirm" class="primary">Enable Cautious Auto-Approve</button>
+<!-- Dialog: Create Handoff -->
+<dialog id="handoff-dialog" style="width:min(680px, calc(100vw - 24px));">
+  <h3>Create handoff snapshot</h3>
+  <p>Generates a concise <span class="mono">HANDOFF.md</span> with branch status, recent failures, and working tree diff for another chat or tool.</p>
+  <div style="display:flex; flex-direction:column; gap:10px;">
+    <label class="field">
+      <span>Goal (optional)</span>
+      <input id="ho-goal" type="text" class="input" placeholder="What were you trying to finish?">
+    </label>
+    <label class="field">
+      <span>Extra notes (optional)</span>
+      <textarea id="ho-notes" rows="2" class="textarea" placeholder="Anything important to remember..."></textarea>
+    </label>
+    <div class="row-meta">
+      <button type="button" id="ho-gen-btn" class="btn btn-primary">Generate preview</button>
+      <button type="button" id="ho-write-btn" class="btn btn-secondary">Write HANDOFF.md to repo</button>
+      <button type="button" id="ho-copy-btn" class="btn btn-secondary hidden">Copy markdown</button>
+    </div>
+    <pre id="ho-preview" class="log-box hidden" style="max-height:280px;"></pre>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" id="ho-close-btn" class="btn btn-secondary">Close</button>
   </div>
 </dialog>
 
+<!-- Dialog: Confirm Rotate Credentials -->
+<dialog id="rotate-dialog">
+  <h3>Rotate agent credentials?</h3>
+  <p>This revokes all active browser sessions and replaces the Connector Bearer Token. New credentials are written only to <span class="mono">%USERPROFILE%\.muse-harness\rotated-credentials.txt</span> — you will need to update Muse afterwards.</p>
+  <div class="dialog-actions">
+    <button type="button" id="rotate-cancel-btn" class="btn btn-secondary">Cancel</button>
+    <button type="button" id="rotate-confirm-btn" class="btn btn-danger">Rotate credentials</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
 <script>
 (function() {
-  var currentApprovalMode = 'strict';
-  var latestBrief = '';
-  var latestEscalation = '';
+  var state = {
+    status: null,
+    gitFiles: [],
+    selectedDiffPath: null,
+    expandedServerLogs: new Set(),
+    editingProjectOldName: null,
+    lastHandoffMd: '',
+    lastAuditEvents: [],
+    settingsDirtyLoaded: false,
+    allowlistDraft: [],
+    extRootsDraft: []
+  };
+  var toastTimer = null;
+  var mqlDark = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
   function el(id) { return document.getElementById(id); }
+
+  function showToast(msg, isErr) {
+    var t = el('toast');
+    t.textContent = msg;
+    t.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { t.classList.remove('show'); }, 3200);
+  }
 
   function api(path, method, body) {
     var opts = { method: method || 'GET', headers: {} };
@@ -204,497 +994,1012 @@
     });
   }
 
-  function renderDiffHtml(diffText) {
-    var container = document.createElement('pre');
-    (diffText || '').split('\n').forEach(function(line) {
-      var span = document.createElement('span');
-      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
-        span.className = 'diff-hdr';
-      } else if (line.startsWith('+')) {
-        span.className = 'diff-add';
-      } else if (line.startsWith('-')) {
-        span.className = 'diff-del';
+  function resolvedPolarity() {
+    var t = document.documentElement.getAttribute('data-theme');
+    if (t === 'light' || t === 'dark') return t;
+    return (mqlDark && mqlDark.matches) ? 'dark' : 'light';
+  }
+
+  function syncBranding() {
+    var accent = document.documentElement.getAttribute('data-accent') || 'muse';
+    var pol = resolvedPolarity();
+    var box = el('header-logo');
+    var fav = el('favicon-link');
+    box.innerHTML = '';
+
+    if (accent === 'rust' && pol === 'light') {
+      var ns = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '24');
+      svg.setAttribute('height', '24');
+      svg.setAttribute('viewBox', '0 0 64 64');
+      svg.setAttribute('class', 'brand-logo');
+      svg.setAttribute('aria-hidden', 'true');
+      var rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '1'); rect.setAttribute('y', '1');
+      rect.setAttribute('width', '62'); rect.setAttribute('height', '62');
+      rect.setAttribute('rx', '14'); rect.setAttribute('fill', '#ffffff');
+      rect.setAttribute('stroke', '#dddbd5'); rect.setAttribute('stroke-width', '2');
+      var path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M12 36 C16 20, 21 15, 22 25 C22 33, 20 43, 24 44 C28 45, 31 20, 35 20 C39 20, 34 43, 39 44 C43 45, 45 25, 49 26 C52 27, 48 42, 53 38');
+      path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#f05a00');
+      path.setAttribute('stroke-width', '6'); path.setAttribute('stroke-linecap', 'round');
+      path.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(rect);
+      svg.appendChild(path);
+      box.appendChild(svg);
+      if (fav) fav.href = '/assets/logo-rust-dark.png';
+    } else {
+      var src = accent === 'rust'
+        ? '/assets/logo-rust-dark.png'
+        : (pol === 'light' ? '/assets/logo-muse-light.png' : '/assets/logo-muse-dark.png');
+      var img = document.createElement('img');
+      img.src = src;
+      img.alt = 'Muse Local Harness';
+      img.className = 'brand-logo';
+      img.width = 24;
+      img.height = 24;
+      box.appendChild(img);
+      if (fav) fav.href = src;
+    }
+
+    el('set-accent').value = accent;
+    var themePref = localStorage.getItem('mlh_theme') || 'system';
+    el('set-theme').value = themePref;
+  }
+
+  el('set-accent').addEventListener('change', function(e) {
+    var val = e.target.value;
+    document.documentElement.setAttribute('data-accent', val);
+    try { localStorage.setItem('mlh_accent', val); } catch (err) {}
+    syncBranding();
+  });
+
+  el('set-theme').addEventListener('change', function(e) {
+    var val = e.target.value;
+    if (val === 'light' || val === 'dark') {
+      document.documentElement.setAttribute('data-theme', val);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    try { localStorage.setItem('mlh_theme', val); } catch (err) {}
+    syncBranding();
+  });
+
+  if (mqlDark && mqlDark.addEventListener) {
+    mqlDark.addEventListener('change', syncBranding);
+  }
+
+  // Tabs
+  document.querySelectorAll('.nav-item[data-tab]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var target = btn.getAttribute('data-tab');
+      document.querySelectorAll('.nav-item[data-tab]').forEach(function(b) {
+        if (b === btn) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+      ['changes', 'servers', 'projects', 'settings'].forEach(function(name) {
+        el('tab-' + name).classList.toggle('hidden', name !== target);
+      });
+      if (target === 'servers') { loadServers(); loadRuns(); }
+      if (target === 'changes') { refreshGitReview(); }
+      if (target === 'settings') { loadAudit(); }
+    });
+  });
+
+  // Switch helpers
+  function setSwitch(node, checked) {
+    node.setAttribute('aria-checked', checked ? 'true' : 'false');
+  }
+  function getSwitch(node) {
+    return node.getAttribute('aria-checked') === 'true';
+  }
+
+  function renderStatus(s) {
+    state.status = s;
+    document.querySelectorAll('.seg-btn[data-mode]').forEach(function(btn) {
+      btn.setAttribute('aria-pressed', btn.getAttribute('data-mode') === s.approval_mode ? 'true' : 'false');
+    });
+
+    el('sidebar-status').textContent = s.read_only ? 'Read-only' : 'Ready';
+    el('sidebar-connector').textContent = s.connector_https_url || 'Loopback only';
+    el('conn-url-display').textContent = s.connector_https_url || s.agent_url || 'Not configured';
+
+    if (s.dns_warning) {
+      el('dns-warning-banner').textContent = s.dns_warning;
+      el('dns-warning-banner').classList.remove('hidden');
+    } else {
+      el('dns-warning-banner').classList.add('hidden');
+    }
+
+    var srvBadge = el('nav-servers-badge');
+    if (s.active_servers_count > 0) {
+      srvBadge.textContent = String(s.active_servers_count);
+      srvBadge.classList.remove('hidden');
+    } else {
+      srvBadge.classList.add('hidden');
+    }
+
+    // Root picker
+    var sel = el('root-select');
+    var prev = sel.value;
+    var rootKeys = Object.keys(s.roots || {});
+    var same = sel.options.length === rootKeys.length && rootKeys.every(function(k, i) { return sel.options[i].value === k; });
+    if (!same) {
+      sel.innerHTML = '';
+      rootKeys.forEach(function(k) {
+        var opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = k;
+        sel.appendChild(opt);
+      });
+      if (prev && rootKeys.indexOf(prev) >= 0) sel.value = prev;
+    }
+
+    // Stuck-loop banners
+    renderStuckBanners(s.stuck_roots || []);
+
+    // Projects & External Folders
+    renderProjects(s);
+
+    // Populate Settings inputs only on initial load (avoid clobbering edits)
+    if (!state.settingsDirtyLoaded) {
+      setSwitch(el('set-ro-switch'), Boolean(s.read_only));
+      setSwitch(el('set-push-switch'), Boolean(s.turbo_require_push_approval));
+      setSwitch(el('ext-always-switch'), Boolean(s.allow_external_reads_always));
+      el('set-stuck-threshold').value = String(s.stuck_threshold || 3);
+      el('set-default-progress').value = s.default_progress_filename || 'PROGRESS.md';
+      el('set-ts-bind').value = s.tailscale_bind_addr || '';
+      el('set-extra-hosts').value = (s.extra_agent_hosts || []).join(', ');
+      state.allowlistDraft = (s.command_allowlist || []).slice();
+      state.extRootsDraft = (s.external_read_roots || []).slice();
+      renderAllowlistChips();
+      state.settingsDirtyLoaded = true;
+    }
+  }
+
+  function renderStuckBanners(stuck) {
+    var box = el('stuck-container');
+    box.innerHTML = '';
+    stuck.forEach(function(item) {
+      var div = document.createElement('div');
+      div.className = 'callout callout-info';
+      var row = document.createElement('div');
+      row.className = 'callout-row';
+      var textWrap = document.createElement('div');
+      textWrap.style.minWidth = '0';
+      var title = document.createElement('div');
+      title.style.fontWeight = '600';
+      title.textContent = 'Muse appears stuck in ' + item.root;
+      var desc = document.createElement('div');
+      desc.textContent = item.reason;
+      textWrap.appendChild(title);
+      textWrap.appendChild(desc);
+
+      var actions = document.createElement('div');
+      actions.className = 'callout-actions';
+      var contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'btn btn-secondary';
+      contBtn.textContent = 'Continue trying';
+      contBtn.addEventListener('click', function() {
+        api('/api/admin/stuck/' + encodeURIComponent(item.root) + '/dismiss', 'POST')
+          .then(function() { showToast('Counter reset for ' + item.root); return loadStatus(); })
+          .catch(function(e) { showToast(e.message, true); });
+      });
+      var hoBtn = document.createElement('button');
+      hoBtn.type = 'button';
+      hoBtn.className = 'btn btn-primary';
+      hoBtn.textContent = 'Create handoff';
+      hoBtn.addEventListener('click', function() {
+        el('root-select').value = item.root;
+        openHandoffDialog();
+      });
+      actions.appendChild(contBtn);
+      actions.appendChild(hoBtn);
+      row.appendChild(textWrap);
+      row.appendChild(actions);
+      div.appendChild(row);
+      box.appendChild(div);
+    });
+  }
+
+  function renderApprovals(approvals) {
+    var pending = (approvals || []).filter(function(a) { return a.status === 'pending'; });
+    var box = el('approvals-container');
+    box.innerHTML = '';
+
+    updateChangesBadge(pending.length);
+
+    pending.forEach(function(item) {
+      var wrap = document.createElement('div');
+      wrap.className = 'callout callout-warn';
+
+      var head = document.createElement('div');
+      head.className = 'row-meta';
+      var title = document.createElement('span');
+      title.style.fontWeight = '600';
+      title.textContent = 'Approval needed';
+      var kind = document.createElement('span');
+      kind.className = 'pill pill-warn';
+      kind.textContent = item.action.kind === 'external_read'
+        ? ('Read-only ' + item.action.operation)
+        : (item.action.kind === 'run_command' ? 'Command' : 'File patch');
+      head.appendChild(title);
+      head.appendChild(kind);
+      wrap.appendChild(head);
+
+      var detail = document.createElement('div');
+      detail.textContent = item.reason;
+      wrap.appendChild(detail);
+
+      if (item.action.kind === 'file_patch') {
+        var pre = document.createElement('pre');
+        pre.className = 'log-box';
+        pre.style.maxHeight = '180px';
+        pre.textContent = item.action.unified_diff || item.action.rel_path;
+        wrap.appendChild(pre);
+      } else if (item.action.kind === 'run_command') {
+        var pre2 = document.createElement('pre');
+        pre2.className = 'log-box';
+        pre2.style.maxHeight = '90px';
+        pre2.textContent = '[' + item.action.root + '] $ ' + item.action.command;
+        wrap.appendChild(pre2);
+      } else if (item.action.kind === 'external_read') {
+        var info = document.createElement('div');
+        info.className = 'mono';
+        info.textContent = item.action.source_path + (item.action.dest_root ? (' -> ' + item.action.dest_root + '/' + item.action.dest_rel_path) : '');
+        wrap.appendChild(info);
+      }
+
+      var acts = document.createElement('div');
+      acts.className = 'callout-actions';
+      function makeDecide(label, approved, scope, cls) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn ' + cls;
+        b.textContent = label;
+        b.addEventListener('click', function() {
+          b.disabled = true;
+          api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: approved, scope: scope || 'once', note: null })
+            .then(function() {
+              showToast(approved ? 'Approved' : 'Rejected');
+              return Promise.all([loadStatus(), loadApprovals(), refreshGitReview()]);
+            })
+            .catch(function(e) { b.disabled = false; showToast(e.message, true); });
+        });
+        return b;
+      }
+
+      if (item.action.kind === 'external_read') {
+        acts.appendChild(makeDecide('Approve once', true, 'once', 'btn-primary'));
+        acts.appendChild(makeDecide('Always allow folder', true, 'always_folder', 'btn-secondary'));
+        acts.appendChild(makeDecide('Always allow all external', true, 'always_external', 'btn-secondary'));
       } else {
-        span.className = 'diff-ctx';
+        acts.appendChild(makeDecide('Approve', true, 'once', 'btn-primary'));
+      }
+      acts.appendChild(makeDecide('Reject', false, 'once', 'btn-danger'));
+      wrap.appendChild(acts);
+      box.appendChild(wrap);
+    });
+  }
+
+  var lastPendingCount = 0;
+  function updateChangesBadge(pendingCount) {
+    lastPendingCount = pendingCount;
+    var unrevCount = state.gitFiles.filter(function(f) { return !(f.staged && !f.unstaged); }).length;
+    var total = pendingCount + unrevCount;
+    var badge = el('nav-changes-badge');
+    badge.textContent = String(total);
+    badge.classList.toggle('hidden', total === 0);
+  }
+
+  function renderDiffLines(container, diffText, untracked) {
+    container.innerHTML = '';
+    if (untracked) {
+      var note = document.createElement('div');
+      note.style.color = 'var(--text-secondary)';
+      note.style.padding = '8px';
+      note.textContent = 'New untracked file. Inspect in your editor or remove manually if unwanted; the harness never deletes files.';
+      container.appendChild(note);
+      return;
+    }
+    var txt = diffText || '';
+    if (!txt.trim()) {
+      var empty = document.createElement('div');
+      empty.style.color = 'var(--text-secondary)';
+      empty.style.padding = '8px';
+      empty.textContent = '(no textual diff available)';
+      container.appendChild(empty);
+      return;
+    }
+    txt.split('\n').forEach(function(line) {
+      var span = document.createElement('span');
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff --git')) {
+        span.className = 'diff-line diff-hdr';
+      } else if (line.startsWith('+')) {
+        span.className = 'diff-line diff-add';
+      } else if (line.startsWith('-')) {
+        span.className = 'diff-line diff-del';
+      } else {
+        span.className = 'diff-line diff-ctx';
       }
       span.textContent = line;
       container.appendChild(span);
     });
-    return container;
   }
 
-  function loadSettings() {
-    return api('/api/admin/status', 'GET').then(function(s) {
-      el('adm-mode').textContent = s.execution_mode;
-      el('adm-ro').textContent = String(s.read_only);
-      el('adm-policy').textContent = s.approval_mode;
-      currentApprovalMode = s.approval_mode;
-      el('cfg-read-only').checked = Boolean(s.read_only);
-      el('cfg-approval-mode').value = s.approval_mode;
-      el('cfg-turbo-push-approval').checked = Boolean(s.turbo_require_push_approval);
-      document.querySelectorAll('.pill-btn[data-mode]').forEach(function(btn) {
-        btn.classList.toggle('active', btn.getAttribute('data-mode') === s.approval_mode);
+  function renderGitReview() {
+    var files = state.gitFiles.slice().sort(function(a, b) {
+      var aAcc = (a.staged && !a.unstaged) ? 1 : 0;
+      var bAcc = (b.staged && !b.unstaged) ? 1 : 0;
+      return aAcc - bAcc || a.path.localeCompare(b.path);
+    });
+    var unrev = files.filter(function(f) { return !(f.staged && !f.unstaged); });
+    var staged = files.filter(function(f) { return f.staged && !f.unstaged; });
+    var totalStaged = files.filter(function(f) { return f.staged; }).length;
+
+    updateChangesBadge(lastPendingCount);
+
+    if (files.length === 0) {
+      el('rev-summary').textContent = 'Clean';
+      el('rev-accept-all-btn').classList.add('hidden');
+      el('rev-revert-all-btn').classList.add('hidden');
+      el('changes-empty').classList.remove('hidden');
+      el('changes-split').classList.add('hidden');
+      el('commit-bar').classList.add('hidden');
+      return;
+    }
+
+    el('rev-accept-all-btn').classList.remove('hidden');
+    el('rev-revert-all-btn').classList.remove('hidden');
+
+    el('rev-summary').textContent = files.length + ' changed · ' + totalStaged + ' staged';
+    el('changes-empty').classList.add('hidden');
+    el('changes-split').classList.remove('hidden');
+    el('commit-bar').classList.remove('hidden');
+    el('commit-btn').textContent = 'Commit staged (' + totalStaged + ')';
+
+    if (!state.selectedDiffPath || !files.some(function(f) { return f.path === state.selectedDiffPath; })) {
+      state.selectedDiffPath = (unrev[0] || files[0]).path;
+    }
+
+    function makeFileRow(f) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'file-row';
+      btn.setAttribute('aria-selected', f.path === state.selectedDiffPath ? 'true' : 'false');
+      var left = document.createElement('span');
+      left.className = 'file-row-left';
+      var st = document.createElement('span');
+      var sym = f.status === '??' ? '+' : (f.status.indexOf('D') >= 0 ? 'D' : (f.status.indexOf('A') >= 0 ? '+' : 'M'));
+      st.className = sym === '+' ? 'st-add' : (sym === 'D' ? 'st-del' : 'st-mod');
+      st.textContent = sym;
+      var nm = document.createElement('span');
+      nm.className = 'file-path';
+      nm.textContent = f.path;
+      left.appendChild(st);
+      left.appendChild(nm);
+      btn.appendChild(left);
+      btn.addEventListener('click', function() {
+        state.selectedDiffPath = f.path;
+        renderGitReview();
       });
-      el('cfg-tailscale-bind').value = s.tailscale_bind_addr || '';
-      el('cfg-extra-hosts').value = (s.extra_agent_hosts || []).join(', ');
-      el('key-masked').textContent = s.worker_api_key_masked || '(none — Manual Handoff Mode)';
-      el('graphify-on-path').textContent = s.graphify_on_path ? 'yes' : 'no';
+      return btn;
+    }
 
-      if (s.dns_warning) {
-        el('dns-warning-banner').textContent = s.dns_warning;
-        el('dns-warning-banner').classList.remove('hidden');
-      } else {
-        el('dns-warning-banner').classList.add('hidden');
-      }
+    var uBox = el('file-list-unreviewed');
+    uBox.innerHTML = '';
+    if (unrev.length === 0) {
+      var ok = document.createElement('div');
+      ok.style.padding = '12px 14px';
+      ok.style.fontSize = '12px';
+      ok.style.color = 'var(--text-secondary)';
+      ok.textContent = 'All files accepted — ready to commit.';
+      uBox.appendChild(ok);
+    } else {
+      unrev.forEach(function(f) { uBox.appendChild(makeFileRow(f)); });
+    }
 
-      if (s.roots) {
-        var rootKeys = Object.keys(s.roots);
-        el('cfg-roots').value = rootKeys.map(function(k) {
-          return k + '=' + s.roots[k];
-        }).join('\n');
-        var revSel = el('rev-root');
-        var prevRoot = revSel.value;
-        revSel.innerHTML = '';
-        rootKeys.forEach(function(k) {
-          var opt = document.createElement('option');
-          opt.value = k;
-          opt.textContent = k;
-          revSel.appendChild(opt);
+    var sGroup = el('staged-group');
+    var sBox = el('file-list-staged');
+    sBox.innerHTML = '';
+    if (staged.length > 0) {
+      sGroup.classList.remove('hidden');
+      el('staged-count-label').textContent = 'Accepted (staged) · ' + staged.length;
+      staged.forEach(function(f) { sBox.appendChild(makeFileRow(f)); });
+    } else {
+      sGroup.classList.add('hidden');
+    }
+
+    var current = files.find(function(f) { return f.path === state.selectedDiffPath; }) || files[0];
+    var isAccepted = Boolean(current.staged && !current.unstaged);
+    el('diff-file-path').textContent = current.path;
+    var badge = el('diff-file-badge');
+    badge.textContent = isAccepted ? 'Accepted (staged)' : (current.tracked ? 'Modified' : 'New file');
+    badge.className = 'pill ' + (isAccepted ? 'pill-ok' : 'pill-neutral');
+    el('diff-accept-btn').classList.toggle('hidden', isAccepted);
+    el('diff-revert-btn').classList.toggle('hidden', !current.tracked);
+    renderDiffLines(el('diff-body'), current.diff, !current.tracked);
+  }
+
+  function refreshGitReview() {
+    var root = el('root-select').value;
+    if (!root) {
+      state.gitFiles = [];
+      el('rev-branch').textContent = '-';
+      el('rev-summary').textContent = 'No projects';
+      el('rev-accept-all-btn').classList.add('hidden');
+      el('rev-revert-all-btn').classList.add('hidden');
+      el('changes-empty').classList.remove('hidden');
+      el('changes-empty-desc').textContent = 'Add a project root in the Projects tab to start reviewing changes.';
+      el('changes-split').classList.add('hidden');
+      el('commit-bar').classList.add('hidden');
+      return Promise.resolve();
+    }
+    return api('/api/admin/git-review?root=' + encodeURIComponent(root), 'GET')
+      .then(function(res) {
+        el('rev-branch').textContent = res.branch || '-';
+        state.gitFiles = res.files || [];
+        renderGitReview();
+      })
+      .catch(function(e) {
+        el('rev-summary').textContent = e.message;
+        el('changes-empty').classList.remove('hidden');
+        el('changes-empty-desc').textContent = e.message;
+        el('changes-split').classList.add('hidden');
+        el('commit-bar').classList.add('hidden');
+      });
+  }
+
+  function renderProjects(s) {
+    var box = el('projects-list');
+    box.innerHTML = '';
+    var keys = Object.keys(s.roots || {});
+    if (keys.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'list-frame';
+      empty.style.padding = '16px';
+      empty.style.fontSize = '13px';
+      empty.style.color = 'var(--text-secondary)';
+      empty.textContent = 'No project roots added yet.';
+      box.appendChild(empty);
+    } else {
+      var frame = document.createElement('div');
+      frame.className = 'list-frame';
+      keys.forEach(function(name) {
+        var pathStr = s.roots[name];
+        var exists = s.root_health ? Boolean(s.root_health[name]) : true;
+        var prog = (s.project_progress_logs && s.project_progress_logs[name]) || { mode: 'ask', filename: s.default_progress_filename || 'PROGRESS.md' };
+
+        var row = document.createElement('div');
+        row.className = 'list-row';
+        var top = document.createElement('div');
+        top.className = 'list-row-top';
+
+        var left = document.createElement('div');
+        left.style.minWidth = '0';
+        var meta = document.createElement('div');
+        meta.className = 'row-meta';
+        var nm = document.createElement('strong');
+        nm.style.fontSize = '13px';
+        nm.textContent = name;
+        var pill = document.createElement('span');
+        pill.className = 'pill ' + (exists ? 'pill-ok' : 'pill-warn');
+        pill.textContent = exists ? 'Accessible' : 'Path not found';
+        meta.appendChild(nm);
+        meta.appendChild(pill);
+        var p = document.createElement('div');
+        p.className = 'mono';
+        p.style.color = 'var(--text-secondary)';
+        p.style.wordBreak = 'break-all';
+        p.style.marginTop = '2px';
+        p.textContent = pathStr;
+        left.appendChild(meta);
+        left.appendChild(p);
+
+        var btns = document.createElement('div');
+        btns.className = 'row-meta';
+        var editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-secondary';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', function() { openProjectDialog(name, pathStr, prog); });
+        var rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'btn btn-danger';
+        rmBtn.textContent = 'Remove';
+        rmBtn.addEventListener('click', function() {
+          var nextRoots = Object.assign({}, s.roots);
+          delete nextRoots[name];
+          api('/api/admin/settings', 'POST', { roots: nextRoots })
+            .then(function() { showToast('Removed project ' + name); return loadStatus().then(refreshGitReview); })
+            .catch(function(e) { showToast(e.message, true); });
         });
-        if (prevRoot && rootKeys.indexOf(prevRoot) !== -1) {
-          revSel.value = prevRoot;
-        }
-      }
-      el('cfg-allow-external-always').checked = Boolean(s.allow_external_reads_always);
-      el('cfg-external-roots').value = (s.external_read_roots || []).join('\n');
-      if (s.command_allowlist) {
-        el('cfg-allowlist').value = s.command_allowlist.join('\n');
-      }
-      if (s.worker) {
-        el('cfg-base-url').value = s.worker.base_url || '';
-        el('cfg-model').value = s.worker.model || '';
-        el('cfg-effort').value = s.worker.reasoning_effort || 'low';
-        el('cfg-max-cost').value = s.worker.max_cost_usd || 0.25;
-        el('cfg-allow-nokey').checked = Boolean(s.worker.allow_no_key_local);
-      }
-      el('cfg-graphify-enabled').checked = Boolean(s.graphify_enabled);
-    });
+        btns.appendChild(editBtn);
+        btns.appendChild(rmBtn);
+        top.appendChild(left);
+        top.appendChild(btns);
+        row.appendChild(top);
+
+        var progRow = document.createElement('div');
+        progRow.style.fontSize = '12px';
+        progRow.style.color = 'var(--text-secondary)';
+        progRow.textContent = 'Progress log: ' + (prog.mode === 'enabled' ? ('Append to ' + prog.filename) : (prog.mode === 'off' ? 'Off' : 'Ask Muse on setup'));
+        row.appendChild(progRow);
+
+        frame.appendChild(row);
+      });
+      box.appendChild(frame);
+    }
+
+    // External roots list
+    var eBox = el('ext-roots-list');
+    eBox.innerHTML = '';
+    var ext = state.settingsDirtyLoaded ? state.extRootsDraft : (s.external_read_roots || []);
+    if (ext.length === 0) {
+      var note = document.createElement('div');
+      note.style.fontSize = '12px';
+      note.style.color = 'var(--text-secondary)';
+      note.style.padding = '10px 12px';
+      note.style.borderRadius = 'var(--r-md)';
+      note.style.background = 'var(--bg-subtle)';
+      note.style.border = '1px solid var(--border-subtle)';
+      note.textContent = 'No pinned external folders yet. When Allow all external reads is off, Muse asks once per folder.';
+      eBox.appendChild(note);
+    } else {
+      var eFrame = document.createElement('div');
+      eFrame.className = 'list-frame';
+      ext.forEach(function(folder) {
+        var r = document.createElement('div');
+        r.className = 'list-row';
+        var top = document.createElement('div');
+        top.className = 'callout-row';
+        var span = document.createElement('span');
+        span.className = 'mono';
+        span.textContent = folder;
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn btn-secondary';
+        del.textContent = 'Remove';
+        del.addEventListener('click', function() {
+          var next = state.extRootsDraft.filter(function(x) { return x !== folder; });
+          api('/api/admin/settings', 'POST', { external_read_roots: next })
+            .then(function() { state.extRootsDraft = next; showToast('Removed folder'); return loadStatus(); })
+            .catch(function(e) { showToast(e.message, true); });
+        });
+        top.appendChild(span);
+        top.appendChild(del);
+        r.appendChild(top);
+        eFrame.appendChild(r);
+      });
+      eBox.appendChild(eFrame);
+    }
   }
 
-  function refreshDynamic() {
-    api('/api/admin/tasks', 'GET').then(function(res) {
-      var tasks = res.tasks || [];
-      var totalCost = tasks.reduce(function(acc, t) { return acc + (t.cost_usd || 0); }, 0);
-      el('adm-cost').textContent = totalCost.toFixed(4);
-
-      var waiting = tasks.find(function(t) {
-        return t.status === 'WAITING_MANUAL_HANDOFF' || (t.status === 'FAILED' && t.mode === 'MANUAL_HANDOFF');
-      });
-      if (waiting) {
-        el('handoff-empty').classList.add('hidden');
-        el('handoff-active').classList.remove('hidden');
-        el('mh-task-id').textContent = waiting.id;
-        el('mh-root').textContent = waiting.root;
-        latestBrief = waiting.orchestrator_brief_md || waiting.worker_brief_md || '';
-        el('mh-brief').textContent = latestBrief;
-      } else {
-        el('handoff-empty').classList.remove('hidden');
-        el('handoff-active').classList.add('hidden');
-      }
-
-      var esc = tasks.find(function(t) { return t.status === 'ESCALATED_3_STRIKE'; });
-      if (esc && esc.escalation_content) {
-        el('escalation-section').classList.remove('hidden');
-        el('escalation-empty').classList.add('hidden');
-        el('escalation-active').classList.remove('hidden');
-        latestEscalation = esc.escalation_content;
-        el('esc-content').textContent = latestEscalation;
-      } else {
-        el('escalation-section').classList.add('hidden');
-        el('escalation-empty').classList.remove('hidden');
-        el('escalation-active').classList.add('hidden');
-      }
-
-      el('tasks-pre').textContent = tasks.slice(0, 8).map(function(t) {
-        return t.id + ' [' + t.status + '] (' + t.mode + ') cost=$' + (t.cost_usd || 0).toFixed(4) + ' — ' + t.prompt;
-      }).join('\n') || '(no tasks yet)';
-    });
-
-    api('/api/admin/approvals', 'GET').then(function(res) {
-      var items = (res.approvals || []).filter(function(a) { return a.status === 'pending'; });
-      var box = el('approvals-list');
+  function loadServers() {
+    return api('/api/admin/servers', 'GET').then(function(res) {
+      var servers = res.servers || [];
+      var box = el('servers-list');
       box.innerHTML = '';
-      if (items.length === 0) {
-        box.textContent = 'No pending approvals.';
+      if (servers.length === 0) {
+        var empty = document.createElement('div');
+        empty.className = 'list-frame';
+        empty.style.padding = '18px';
+        empty.style.fontSize = '13px';
+        empty.style.color = 'var(--text-secondary)';
+        empty.textContent = 'No dev servers started yet. Servers launched by Muse appear here with live logs.';
+        box.appendChild(empty);
         return;
       }
-      items.forEach(function(item) {
-        var wrap = document.createElement('div');
-        wrap.style.borderTop = '1px solid #8884';
-        wrap.style.paddingTop = '10px';
-        wrap.style.marginTop = '10px';
-        var title = document.createElement('p');
-        title.innerHTML = '<strong>' + item.action.kind + '</strong> — ' + item.reason;
-        wrap.appendChild(title);
-
-        if (item.action.kind === 'file_patch') {
-          wrap.appendChild(renderDiffHtml(item.action.unified_diff));
-        } else if (item.action.kind === 'run_command') {
-          var pre = document.createElement('pre');
-          pre.textContent = '[' + item.action.root + '] $ ' + item.action.command;
-          wrap.appendChild(pre);
-        } else {
-          var pre2 = document.createElement('pre');
-          pre2.textContent = JSON.stringify(item.action, null, 2);
-          wrap.appendChild(pre2);
+      var frame = document.createElement('div');
+      frame.className = 'list-frame';
+      servers.forEach(function(srv) {
+        var row = document.createElement('div');
+        row.className = 'list-row';
+        var top = document.createElement('div');
+        top.className = 'list-row-top';
+        var left = document.createElement('div');
+        left.style.minWidth = '0';
+        var meta = document.createElement('div');
+        meta.className = 'row-meta';
+        if (srv.running) {
+          var dot = document.createElement('span');
+          dot.className = 'dot-ok';
+          meta.appendChild(dot);
         }
+        var lbl = document.createElement('strong');
+        lbl.style.fontSize = '13px';
+        lbl.textContent = srv.label || 'Dev server';
+        var chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = srv.root;
+        var st = document.createElement('span');
+        st.className = 'pill ' + (srv.running ? 'pill-ok' : 'pill-neutral');
+        st.textContent = srv.running ? ('Running' + (srv.pid ? ' · PID ' + srv.pid : '')) : ('Stopped (exit ' + (srv.exit_code === null ? '-' : srv.exit_code) + ')');
+        meta.appendChild(lbl);
+        meta.appendChild(chip);
+        meta.appendChild(st);
+        var cmd = document.createElement('div');
+        cmd.className = 'mono';
+        cmd.style.color = 'var(--text-secondary)';
+        cmd.style.marginTop = '3px';
+        cmd.textContent = srv.command;
+        left.appendChild(meta);
+        left.appendChild(cmd);
 
-        var noteInput = document.createElement('input');
-        noteInput.type = 'text';
-        noteInput.placeholder = 'Optional decision note...';
-        wrap.appendChild(noteInput);
+        var btns = document.createElement('div');
+        btns.className = 'row-meta';
+        var isOpen = state.expandedServerLogs.has(srv.server_id);
+        var logBtn = document.createElement('button');
+        logBtn.type = 'button';
+        logBtn.className = 'btn btn-secondary';
+        logBtn.textContent = isOpen ? 'Hide logs' : 'View logs';
+        var logPre = document.createElement('pre');
+        logPre.className = 'log-box' + (isOpen ? '' : ' hidden');
+        logPre.textContent = 'Loading logs...';
 
-        if (item.action.kind === 'external_read') {
-          var makeScopeBtn = function(label, scopeVal) {
-            var b = document.createElement('button');
-            b.className = 'primary';
-            b.textContent = label;
-            b.style.marginRight = '8px';
-            b.style.marginTop = '8px';
-            b.onclick = function() {
-              api('/api/admin/approvals/' + item.id + '/decide', 'POST', {
-                approved: true,
-                scope: scopeVal,
-                note: noteInput.value || null
-              }).then(function() { return loadSettings().then(refreshDynamic); });
-            };
-            return b;
-          };
-          wrap.appendChild(makeScopeBtn('Approve Once', 'once'));
-          wrap.appendChild(makeScopeBtn('Always Approve This Folder', 'always_folder'));
-          wrap.appendChild(makeScopeBtn('Always Approve All External Fetches', 'always_external'));
-        } else {
-          var approveBtn = document.createElement('button');
-          approveBtn.className = 'primary';
-          approveBtn.textContent = 'Approve';
-          approveBtn.style.marginRight = '8px';
-          approveBtn.style.marginTop = '8px';
-          approveBtn.onclick = function() {
-            api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: true, note: noteInput.value || null }).then(refreshDynamic);
-          };
-          wrap.appendChild(approveBtn);
+        function fetchLogs() {
+          api('/api/admin/servers/' + encodeURIComponent(srv.server_id) + '/logs?tail=150', 'GET')
+            .then(function(l) {
+              logPre.textContent = (l.lines && l.lines.length) ? l.lines.join('\n') : '(no output yet)';
+            })
+            .catch(function(e) { logPre.textContent = e.message; });
         }
-
-        var rejectBtn = document.createElement('button');
-        rejectBtn.className = 'danger';
-        rejectBtn.textContent = 'Reject';
-        rejectBtn.style.marginTop = '8px';
-        rejectBtn.onclick = function() {
-          api('/api/admin/approvals/' + item.id + '/decide', 'POST', { approved: false, note: noteInput.value || null }).then(refreshDynamic);
-        };
-
-        wrap.appendChild(rejectBtn);
-        box.appendChild(wrap);
+        if (isOpen) fetchLogs();
+        logBtn.addEventListener('click', function() {
+          if (state.expandedServerLogs.has(srv.server_id)) {
+            state.expandedServerLogs.delete(srv.server_id);
+            logPre.classList.add('hidden');
+            logBtn.textContent = 'View logs';
+          } else {
+            state.expandedServerLogs.add(srv.server_id);
+            logPre.classList.remove('hidden');
+            logBtn.textContent = 'Hide logs';
+            fetchLogs();
+          }
+        });
+        btns.appendChild(logBtn);
+        if (srv.running) {
+          var stopBtn = document.createElement('button');
+          stopBtn.type = 'button';
+          stopBtn.className = 'btn btn-danger';
+          stopBtn.textContent = 'Stop';
+          stopBtn.addEventListener('click', function() {
+            stopBtn.disabled = true;
+            api('/api/admin/servers/' + encodeURIComponent(srv.server_id) + '/stop', 'POST')
+              .then(function() { showToast('Server stopped'); return Promise.all([loadServers(), loadStatus()]); })
+              .catch(function(e) { stopBtn.disabled = false; showToast(e.message, true); });
+          });
+          btns.appendChild(stopBtn);
+        }
+        top.appendChild(left);
+        top.appendChild(btns);
+        row.appendChild(top);
+        row.appendChild(logPre);
+        frame.appendChild(row);
       });
-    });
-
-    api('/api/admin/audit?limit=50', 'GET').then(function(res) {
-      var filter = (el('audit-filter').value || '').toLowerCase();
-      var lines = (res.events || []).filter(function(ev) {
-        return !filter || JSON.stringify(ev).toLowerCase().includes(filter);
-      }).map(function(ev) {
-        return ev.timestamp + ' [' + ev.surface + '] ' + ev.event_type + ' (' + ev.outcome + ') ' + JSON.stringify(ev.details);
-      });
-      el('audit-pre').textContent = lines.reverse().join('\n');
+      box.appendChild(frame);
     });
   }
 
-  function submitPolicySettings() {
-    var roots = {};
-    el('cfg-roots').value.split('\n').forEach(function(line) {
-      var idx = line.indexOf('=');
-      if (idx > 0) {
-        var k = line.slice(0, idx).trim();
-        var v = line.slice(idx + 1).trim();
-        if (k && v) roots[k] = v;
+  function loadRuns() {
+    return api('/api/admin/runs?limit=20', 'GET').then(function(res) {
+      var runs = res.runs || [];
+      var box = el('runs-container');
+      box.innerHTML = '';
+      if (runs.length === 0) {
+        var empty = document.createElement('div');
+        empty.className = 'list-frame';
+        empty.style.padding = '16px';
+        empty.style.fontSize = '13px';
+        empty.style.color = 'var(--text-secondary)';
+        empty.textContent = 'No commands executed in this session yet.';
+        box.appendChild(empty);
+        return;
       }
+      var wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      var tbl = document.createElement('table');
+      tbl.innerHTML = '<thead><tr><th>Command</th><th>Project</th><th>Exit</th><th class="td-right">Duration</th></tr></thead>';
+      var tbody = document.createElement('tbody');
+      runs.forEach(function(r) {
+        var tr = document.createElement('tr');
+        var td1 = document.createElement('td'); td1.className = 'mono'; td1.textContent = r.command;
+        var td2 = document.createElement('td'); td2.textContent = r.root; td2.style.color = 'var(--text-secondary)';
+        var td3 = document.createElement('td');
+        var p = document.createElement('span');
+        p.className = 'pill tabnum ' + (r.succeeded ? 'pill-ok' : 'pill-err');
+        p.textContent = r.timed_out ? 'timeout' : (r.killed ? 'killed' : String(r.exit_code === null ? '-' : r.exit_code));
+        td3.appendChild(p);
+        var td4 = document.createElement('td'); td4.className = 'td-right tabnum'; td4.style.color = 'var(--text-secondary)';
+        td4.textContent = r.duration_ms + ' ms';
+        tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
     });
-    var allowlist = el('cfg-allowlist').value.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
-    var extraHosts = (el('cfg-extra-hosts').value || '').split(/[,\n]/).map(function(s) { return s.trim(); }).filter(Boolean);
-    var externalRoots = (el('cfg-external-roots').value || '').split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
-    api('/api/admin/settings', 'POST', {
-      read_only: el('cfg-read-only').checked,
-      approval_mode: el('cfg-approval-mode').value,
-      tailscale_bind_addr: el('cfg-tailscale-bind').value,
-      extra_agent_hosts: extraHosts,
-      roots: roots,
-      allow_external_reads_always: el('cfg-allow-external-always').checked,
-      external_read_roots: externalRoots,
-      turbo_require_push_approval: el('cfg-turbo-push-approval').checked,
-      command_allowlist: allowlist
-    }).then(function() {
-      el('policy-save-msg').textContent = 'Saved.';
-      return loadSettings();
-    }).catch(function(e) { el('policy-save-msg').textContent = 'Error: ' + e.message; });
   }
 
-  el('save-policy-btn').addEventListener('click', function() {
-    var nextMode = el('cfg-approval-mode').value;
-    if (nextMode === 'cautious_auto_approve' && currentApprovalMode !== 'cautious_auto_approve') {
-      el('cautious-modal').showModal();
-    } else {
-      submitPolicySettings();
-    }
-  });
-
-  el('modal-cancel').addEventListener('click', function() {
-    el('cautious-modal').close();
-    el('cfg-approval-mode').value = currentApprovalMode;
-  });
-
-  el('modal-confirm').addEventListener('click', function() {
-    el('cautious-modal').close();
-    submitPolicySettings();
-  });
-
-  el('save-key-btn').addEventListener('click', function() {
-    api('/api/admin/secrets/worker-key', 'POST', { api_key: el('worker-key-input').value }).then(function() {
-      el('worker-key-input').value = '';
-      el('worker-save-msg').textContent = 'API key updated.';
-      return loadSettings();
-    }).catch(function(e) { el('worker-save-msg').textContent = 'Error: ' + e.message; });
-  });
-
-  el('clear-key-btn').addEventListener('click', function() {
-    api('/api/admin/secrets/worker-key', 'POST', { api_key: null }).then(function() {
-      el('worker-save-msg').textContent = 'Cleared API key (Manual Handoff Mode active).';
-      return loadSettings();
+  function renderAllowlistChips() {
+    var box = el('allowlist-chips');
+    box.innerHTML = '';
+    state.allowlistDraft.forEach(function(cmd, idx) {
+      var chip = document.createElement('span');
+      chip.className = 'chip chip-pill';
+      var lbl = document.createElement('span');
+      lbl.textContent = cmd;
+      var rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'chip-rm';
+      rm.setAttribute('aria-label', 'Remove ' + cmd);
+      rm.textContent = '×';
+      rm.addEventListener('click', function() {
+        state.allowlistDraft.splice(idx, 1);
+        renderAllowlistChips();
+      });
+      chip.appendChild(lbl);
+      chip.appendChild(rm);
+      box.appendChild(chip);
     });
-  });
+  }
 
-  el('save-worker-btn').addEventListener('click', function() {
-    api('/api/admin/settings', 'POST', {
-      graphify_enabled: el('cfg-graphify-enabled').checked,
-      worker: {
-        base_url: el('cfg-base-url').value,
-        model: el('cfg-model').value,
-        reasoning_effort: el('cfg-effort').value,
-        max_cost_usd: parseFloat(el('cfg-max-cost').value || '0.25'),
-        allow_no_key_local: el('cfg-allow-nokey').checked
-      }
-    }).then(function() {
-      el('worker-save-msg').textContent = 'Worker & Graphify settings saved.';
-      return loadSettings();
-    }).catch(function(e) { el('worker-save-msg').textContent = 'Error: ' + e.message; });
-  });
-
-  el('rotate-creds-btn').addEventListener('click', function() {
-    api('/api/admin/rotate-credentials', 'POST').then(function(res) {
-      el('worker-save-msg').textContent = 'Rotated! New credentials written to: ' + res.credentials_file;
+  function loadStatus() {
+    return api('/api/admin/status', 'GET').then(renderStatus);
+  }
+  function loadApprovals() {
+    return api('/api/admin/approvals', 'GET').then(function(res) { renderApprovals(res.approvals || []); });
+  }
+  function renderAudit() {
+    var filter = (el('audit-filter').value || '').toLowerCase();
+    var lines = state.lastAuditEvents.filter(function(ev) {
+      return !filter || JSON.stringify(ev).toLowerCase().includes(filter);
+    }).map(function(ev) {
+      var ts = (ev.timestamp || '').slice(11, 19);
+      return ts + ' [' + ev.surface + '] ' + ev.event_type + ' (' + ev.outcome + ') ' + JSON.stringify(ev.details);
     });
-  });
-
-  el('mh-copy-btn').addEventListener('click', function() {
-    navigator.clipboard.writeText(latestBrief).then(function() {
-      el('mh-copy-msg').textContent = 'Copied!';
+    el('audit-pre').textContent = lines.reverse().join('\n') || '(no matching events)';
+  }
+  function loadAudit() {
+    return api('/api/admin/audit?limit=60', 'GET').then(function(res) {
+      state.lastAuditEvents = res.events || [];
+      renderAudit();
     });
-  });
+  }
 
-  el('esc-copy-btn').addEventListener('click', function() {
-    navigator.clipboard.writeText(latestEscalation);
-  });
+  // Event bindings
+  el('root-select').addEventListener('change', refreshGitReview);
+  el('rev-refresh-btn').addEventListener('click', refreshGitReview);
+  el('servers-refresh-btn').addEventListener('click', function() { loadServers(); loadRuns(); });
+  el('audit-filter').addEventListener('input', renderAudit);
 
-  el('mh-complete-btn').addEventListener('click', function() {
-    var id = el('mh-task-id').textContent;
-    api('/api/admin/tasks/' + id + '/complete-manual', 'POST', {
-      notes: el('mh-notes').value || null
-    }).then(function() {
-      el('mh-notes').value = '';
-      refreshDynamic();
+  document.querySelectorAll('.seg-btn[data-mode]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var mode = btn.getAttribute('data-mode');
+      api('/api/admin/approval-mode', 'POST', { approval_mode: mode })
+        .then(function() { showToast('Mode: ' + btn.textContent); return loadStatus(); })
+        .catch(function(e) { showToast(e.message, true); });
     });
   });
 
   el('kill-btn').addEventListener('click', function() {
-    api('/api/admin/kill', 'POST').then(refreshDynamic);
+    api('/api/admin/kill', 'POST')
+      .then(function() { showToast('Stopped active commands & dev servers'); return Promise.all([loadStatus(), loadServers(), loadApprovals()]); })
+      .catch(function(e) { showToast(e.message, true); });
   });
 
-  function refreshGitReview() {
-    var root = el('rev-root').value;
-    if (!root) {
-      el('rev-files').textContent = 'No project roots configured.';
-      return;
-    }
-    api('/api/admin/git-review?root=' + encodeURIComponent(root), 'GET').then(function(res) {
-      el('rev-branch').textContent = res.branch || '-';
-      var box = el('rev-files');
-      box.innerHTML = '';
-      var files = (res.files || []).slice().sort(function(a, b) {
-        var aAcc = (a.staged && !a.unstaged) ? 1 : 0;
-        var bAcc = (b.staged && !b.unstaged) ? 1 : 0;
-        return aAcc - bAcc;
-      });
-      if (files.length === 0) {
-        box.textContent = 'Working tree is clean (excluding .muse-harness).';
-        return;
-      }
-      files.forEach(function(f) {
-        var isAccepted = Boolean(f.staged && !f.unstaged);
-        var wrap = document.createElement('div');
-        wrap.style.borderTop = '1px solid #8884';
-        wrap.style.paddingTop = '8px';
-        wrap.style.marginTop = '8px';
-
-        var hdr = document.createElement('div');
-        hdr.style.display = 'flex';
-        hdr.style.justifyContent = 'space-between';
-        hdr.style.alignItems = 'center';
-        hdr.style.gap = '8px';
-
-        var label = document.createElement('span');
-        label.innerHTML = '<code>' + f.status + '</code> <strong>' + f.path + '</strong>';
-        hdr.appendChild(label);
-
-        var actions = document.createElement('div');
-        actions.style.display = 'flex';
-        actions.style.gap = '6px';
-        actions.style.alignItems = 'center';
-
-        var bodyContainer = document.createElement('div');
-        if (isAccepted) {
-          bodyContainer.classList.add('hidden');
-        }
-
-        var hasDetail = (f.tracked && f.diff) || !f.tracked;
-        if (isAccepted && hasDetail) {
-          var toggleBtn = document.createElement('button');
-          toggleBtn.type = 'button';
-          toggleBtn.className = 'secondary';
-          toggleBtn.textContent = 'Show Diff';
-          toggleBtn.onclick = function() {
-            var nowHidden = bodyContainer.classList.toggle('hidden');
-            toggleBtn.textContent = nowHidden ? 'Show Diff' : 'Hide Diff';
-          };
-          actions.appendChild(toggleBtn);
-        }
-
-        if (isAccepted) {
-          var badge = document.createElement('span');
-          badge.className = 'badge badge-ok';
-          badge.textContent = 'Accepted (Staged)';
-          actions.appendChild(badge);
-        } else {
-          var acceptBtn = document.createElement('button');
-          acceptBtn.type = 'button';
-          acceptBtn.className = 'primary';
-          acceptBtn.textContent = 'Accept File';
-          acceptBtn.onclick = function() {
-            acceptBtn.disabled = true;
-            acceptBtn.textContent = 'Accepting...';
-            api('/api/admin/git-accept', 'POST', { root: root, rel_path: f.path }).then(function() {
-              el('rev-msg').textContent = 'Accepted (staged) ' + f.path;
-              refreshGitReview();
-            }).catch(function(e) {
-              acceptBtn.disabled = false;
-              acceptBtn.textContent = 'Accept File';
-              el('rev-msg').textContent = 'Error: ' + e.message;
-            });
-          };
-          actions.appendChild(acceptBtn);
-        }
-
-        if (f.tracked) {
-          var revBtn = document.createElement('button');
-          revBtn.type = 'button';
-          revBtn.className = 'danger';
-          revBtn.textContent = 'Revert File';
-          revBtn.onclick = function() {
-            if (!window.confirm('Revert tracked changes to ' + f.path + '?')) return;
-            revBtn.disabled = true;
-            api('/api/admin/git-revert', 'POST', { root: root, rel_path: f.path }).then(function() {
-              el('rev-msg').textContent = 'Reverted ' + f.path;
-              refreshGitReview();
-            }).catch(function(e) {
-              revBtn.disabled = false;
-              el('rev-msg').textContent = 'Error: ' + e.message;
-            });
-          };
-          actions.appendChild(revBtn);
-        }
-        hdr.appendChild(actions);
-        wrap.appendChild(hdr);
-
-        if (f.tracked && f.diff) {
-          bodyContainer.appendChild(renderDiffHtml(f.diff));
-        } else if (!f.tracked) {
-          var note = document.createElement('p');
-          note.style.margin = '4px 0';
-          note.textContent = '(Untracked new file — inspect or remove manually if unwanted; never deleted by harness.)';
-          bodyContainer.appendChild(note);
-        }
-        wrap.appendChild(bodyContainer);
-        box.appendChild(wrap);
-      });
-    }).catch(function(e) {
-      el('rev-msg').textContent = 'Error: ' + e.message;
-    });
-  }
-
-  document.querySelectorAll('.pill-btn[data-mode]').forEach(function(btn) {
-    btn.addEventListener('click', function() {
-      var mode = btn.getAttribute('data-mode');
-      api('/api/admin/approval-mode', 'POST', { approval_mode: mode }).then(function() {
-        return loadSettings();
-      }).catch(function(e) {
-        el('policy-save-msg').textContent = 'Error: ' + e.message;
-      });
-    });
+  el('diff-accept-btn').addEventListener('click', function() {
+    var root = el('root-select').value;
+    var p = state.selectedDiffPath;
+    if (!root || !p) return;
+    el('diff-accept-btn').disabled = true;
+    api('/api/admin/git-accept', 'POST', { root: root, rel_path: p })
+      .then(function() { el('diff-accept-btn').disabled = false; showToast('Accepted ' + p); return refreshGitReview(); })
+      .catch(function(e) { el('diff-accept-btn').disabled = false; showToast(e.message, true); });
   });
 
-  el('rev-root').addEventListener('change', refreshGitReview);
-  el('rev-refresh-btn').addEventListener('click', refreshGitReview);
+  el('diff-revert-btn').addEventListener('click', function() {
+    var root = el('root-select').value;
+    var p = state.selectedDiffPath;
+    if (!root || !p) return;
+    if (!window.confirm('Revert tracked changes to ' + p + '?')) return;
+    el('diff-revert-btn').disabled = true;
+    api('/api/admin/git-revert', 'POST', { root: root, rel_path: p })
+      .then(function() { el('diff-revert-btn').disabled = false; showToast('Reverted ' + p); return refreshGitReview(); })
+      .catch(function(e) { el('diff-revert-btn').disabled = false; showToast(e.message, true); });
+  });
+
   el('rev-accept-all-btn').addEventListener('click', function() {
-    var root = el('rev-root').value;
+    var root = el('root-select').value;
     if (!root) return;
-    var btn = el('rev-accept-all-btn');
-    btn.disabled = true;
-    btn.textContent = 'Accepting...';
-    api('/api/admin/git-accept', 'POST', { root: root, rel_path: null }).then(function() {
-      el('rev-msg').textContent = 'Accepted (staged) all changes in ' + root + '.';
-      btn.disabled = false;
-      btn.textContent = 'Accept All (Stage)';
-      refreshGitReview();
-    }).catch(function(e) {
-      btn.disabled = false;
-      btn.textContent = 'Accept All (Stage)';
-      el('rev-msg').textContent = 'Error: ' + e.message;
-    });
-  });
-  el('rev-commit-btn').addEventListener('click', function() {
-    var root = el('rev-root').value;
-    var msg = (el('rev-commit-msg').value || '').trim();
-    if (!root || !msg) {
-      el('rev-msg').textContent = 'Enter a commit message first.';
-      return;
-    }
-    api('/api/admin/git-commit', 'POST', { root: root, message: msg }).then(function(res) {
-      el('rev-commit-msg').value = '';
-      el('rev-msg').textContent = 'Committed: ' + (res.output || msg);
-      refreshGitReview();
-    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
-  });
-  el('rev-revert-all-btn').addEventListener('click', function() {
-    var root = el('rev-root').value;
-    if (!root) return;
-    if (!window.confirm('Revert ALL tracked working-tree changes in root "' + root + '"? Untracked files are preserved.')) return;
-    api('/api/admin/git-revert', 'POST', { root: root, rel_path: null }).then(function() {
-      el('rev-msg').textContent = 'Reverted all tracked changes in ' + root + '.';
-      refreshGitReview();
-    }).catch(function(e) { el('rev-msg').textContent = 'Error: ' + e.message; });
+    el('rev-accept-all-btn').disabled = true;
+    api('/api/admin/git-accept', 'POST', { root: root, rel_path: null })
+      .then(function() { el('rev-accept-all-btn').disabled = false; showToast('Accepted all changes'); return refreshGitReview(); })
+      .catch(function(e) { el('rev-accept-all-btn').disabled = false; showToast(e.message, true); });
   });
 
-  loadSettings().then(refreshGitReview);
-  refreshDynamic();
-  setInterval(refreshDynamic, 2500);
+  el('rev-revert-all-btn').addEventListener('click', function() {
+    var root = el('root-select').value;
+    if (!root) return;
+    if (!window.confirm('Revert ALL tracked changes in ' + root + '? Untracked files are preserved.')) return;
+    api('/api/admin/git-revert', 'POST', { root: root, rel_path: null })
+      .then(function() { showToast('Reverted all tracked changes'); return refreshGitReview(); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  el('commit-btn').addEventListener('click', function() {
+    var root = el('root-select').value;
+    var msg = (el('commit-msg').value || '').trim();
+    if (!root || !msg) { showToast('Enter a commit message first', true); return; }
+    el('commit-btn').disabled = true;
+    api('/api/admin/git-commit', 'POST', { root: root, message: msg })
+      .then(function() { el('commit-btn').disabled = false; el('commit-msg').value = ''; showToast('Committed staged files'); return refreshGitReview(); })
+      .catch(function(e) { el('commit-btn').disabled = false; showToast(e.message, true); });
+  });
+
+  // External & Safety switches
+  el('ext-always-switch').addEventListener('click', function() {
+    var next = !getSwitch(el('ext-always-switch'));
+    api('/api/admin/settings', 'POST', { allow_external_reads_always: next })
+      .then(function() { setSwitch(el('ext-always-switch'), next); showToast(next ? 'External reads allowed' : 'External reads now ask per folder'); return loadStatus(); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  el('add-ext-root-btn').addEventListener('click', function() {
+    var val = (el('new-ext-root').value || '').trim();
+    if (!val) return;
+    var next = state.extRootsDraft.slice();
+    if (next.indexOf(val) === -1) next.push(val);
+    api('/api/admin/settings', 'POST', { external_read_roots: next })
+      .then(function() { state.extRootsDraft = next; el('new-ext-root').value = ''; showToast('Added read-only folder'); return loadStatus(); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  el('set-ro-switch').addEventListener('click', function() {
+    setSwitch(el('set-ro-switch'), !getSwitch(el('set-ro-switch')));
+  });
+  el('set-push-switch').addEventListener('click', function() {
+    setSwitch(el('set-push-switch'), !getSwitch(el('set-push-switch')));
+  });
+
+  el('add-allow-btn').addEventListener('click', function() {
+    var val = (el('new-allow-input').value || '').trim();
+    if (val && state.allowlistDraft.indexOf(val) === -1) {
+      state.allowlistDraft.push(val);
+      el('new-allow-input').value = '';
+      renderAllowlistChips();
+    }
+  });
+
+  el('save-settings-btn').addEventListener('click', function() {
+    el('save-settings-btn').disabled = true;
+    api('/api/admin/settings', 'POST', {
+      read_only: getSwitch(el('set-ro-switch')),
+      turbo_require_push_approval: getSwitch(el('set-push-switch')),
+      command_allowlist: state.allowlistDraft.slice(),
+      stuck_threshold: parseInt(el('set-stuck-threshold').value || '3', 10),
+      default_progress_filename: (el('set-default-progress').value || 'PROGRESS.md').trim()
+    })
+      .then(function() { el('save-settings-btn').disabled = false; showToast('Settings saved'); return loadStatus(); })
+      .catch(function(e) { el('save-settings-btn').disabled = false; showToast(e.message, true); });
+  });
+
+  el('save-network-btn').addEventListener('click', function() {
+    var hosts = (el('set-extra-hosts').value || '').split(/[,\n]/).map(function(s) { return s.trim(); }).filter(Boolean);
+    api('/api/admin/settings', 'POST', {
+      tailscale_bind_addr: el('set-ts-bind').value.trim(),
+      extra_agent_hosts: hosts
+    })
+      .then(function() { showToast('Network settings saved (restart daemon if bind changed)'); return loadStatus(); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  el('copy-brief-btn').addEventListener('click', function() {
+    api('/api/admin/connector-brief', 'GET')
+      .then(function(res) { return navigator.clipboard.writeText(res.content || ''); })
+      .then(function() { showToast('Copied connector brief'); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  // Rotate dialog
+  el('rotate-creds-btn').addEventListener('click', function() { el('rotate-dialog').showModal(); });
+  el('rotate-cancel-btn').addEventListener('click', function() { el('rotate-dialog').close(); });
+  el('rotate-confirm-btn').addEventListener('click', function() {
+    api('/api/admin/rotate-credentials', 'POST')
+      .then(function(res) {
+        el('rotate-dialog').close();
+        showToast('Rotated! Written to ' + res.credentials_file);
+      })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  // Project dialog
+  function openProjectDialog(oldName, pathStr, prog) {
+    state.editingProjectOldName = oldName || null;
+    el('proj-dlg-title').textContent = oldName ? ('Edit project: ' + oldName) : 'Add project';
+    el('proj-name-input').value = oldName || '';
+    el('proj-path-input').value = pathStr || '';
+    el('proj-prog-mode').value = (prog && prog.mode) || 'ask';
+    el('proj-prog-file').value = (prog && prog.filename) || (state.status && state.status.default_progress_filename) || 'PROGRESS.md';
+    el('project-dialog').showModal();
+  }
+  el('add-project-btn').addEventListener('click', function() { openProjectDialog(null, '', null); });
+  el('proj-cancel-btn').addEventListener('click', function() { el('project-dialog').close(); });
+  el('proj-form').addEventListener('submit', function(ev) {
+    ev.preventDefault();
+    var name = el('proj-name-input').value.trim();
+    var pathVal = el('proj-path-input').value.trim();
+    if (!name || !pathVal) return;
+    var nextRoots = Object.assign({}, (state.status && state.status.roots) || {});
+    var nextLogs = Object.assign({}, (state.status && state.status.project_progress_logs) || {});
+    if (state.editingProjectOldName && state.editingProjectOldName !== name) {
+      delete nextRoots[state.editingProjectOldName];
+      delete nextLogs[state.editingProjectOldName];
+    }
+    nextRoots[name] = pathVal;
+    nextLogs[name] = {
+      mode: el('proj-prog-mode').value,
+      filename: (el('proj-prog-file').value || 'PROGRESS.md').trim()
+    };
+    api('/api/admin/settings', 'POST', { roots: nextRoots, project_progress_logs: nextLogs })
+      .then(function() {
+        el('project-dialog').close();
+        showToast('Saved project ' + name);
+        return loadStatus().then(refreshGitReview);
+      })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  // Handoff dialog
+  function openHandoffDialog() {
+    el('ho-preview').classList.add('hidden');
+    el('ho-copy-btn').classList.add('hidden');
+    el('handoff-dialog').showModal();
+  }
+  function runHandoff(writeToFile) {
+    var root = el('root-select').value;
+    if (!root) { showToast('Select a project root first', true); return; }
+    api('/api/admin/handoff', 'POST', {
+      root: root,
+      goal: el('ho-goal').value || null,
+      notes: el('ho-notes').value || null,
+      write_to_file: writeToFile
+    })
+      .then(function(res) {
+        state.lastHandoffMd = res.markdown || '';
+        el('ho-preview').textContent = state.lastHandoffMd;
+        el('ho-preview').classList.remove('hidden');
+        el('ho-copy-btn').classList.remove('hidden');
+        if (writeToFile && res.written_path) {
+          showToast('Wrote ' + res.written_path + ' in ' + root);
+          refreshGitReview();
+        }
+      })
+      .catch(function(e) { showToast(e.message, true); });
+  }
+  el('sidebar-handoff-btn').addEventListener('click', openHandoffDialog);
+  el('ho-close-btn').addEventListener('click', function() { el('handoff-dialog').close(); });
+  el('ho-gen-btn').addEventListener('click', function() { runHandoff(false); });
+  el('ho-write-btn').addEventListener('click', function() { runHandoff(true); });
+  el('ho-copy-btn').addEventListener('click', function() {
+    navigator.clipboard.writeText(state.lastHandoffMd)
+      .then(function() { showToast('Copied HANDOFF.md'); })
+      .catch(function(e) { showToast(e.message, true); });
+  });
+
+  syncBranding();
+  loadStatus().then(refreshGitReview);
+  loadApprovals();
+  setInterval(function() {
+    loadStatus();
+    loadApprovals();
+    if (!el('tab-servers').classList.contains('hidden')) {
+      loadServers();
+      loadRuns();
+    }
+  }, 3000);
 })();
 </script>
 </body>

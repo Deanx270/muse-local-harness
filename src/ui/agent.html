@@ -2,243 +2,164 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<link rel="icon" type="image/png" href="/assets/logo.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="/assets/logo-muse-dark.png">
 <title>Muse Local Harness — Agent Bridge</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 20px auto; padding: 0 16px; color: #111; }
-  section { border: 1px solid #ccc; border-radius: 6px; padding: 14px; margin-bottom: 18px; }
-  h1, h2, h3 { margin-top: 0; }
-  label { display: block; font-weight: 600; margin-top: 8px; }
-  input[type="text"], input[type="number"], select, textarea { width: 100%; padding: 6px; margin-top: 4px; box-sizing: border-box; font-family: inherit; }
-  textarea { font-family: monospace; }
-  button { margin-top: 10px; padding: 7px 14px; cursor: pointer; }
-  pre { background: #f6f8fa; border: 1px solid #ddd; padding: 10px; overflow-x: auto; white-space: pre-wrap; max-height: 360px; overflow-y: auto; }
-  .row { display: flex; gap: 12px; flex-wrap: wrap; }
-  .col { flex: 1; min-width: 200px; }
-  .banner { background: #eef4ff; border-color: #9bb8f5; }
-  .hidden { display: none; }
+  :root {
+    color-scheme: light dark;
+    --bg-canvas: #f6f7f9; --bg-surface: #ffffff; --bg-subtle: #eff2f6;
+    --border-subtle: #dce1e8; --border-strong: #7a8291;
+    --text-primary: #16181d; --text-secondary: #4b5260;
+    --accent: #0056cc; --accent-hover: #00429e; --on-accent: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg-canvas: #141518; --bg-surface: #1f2126; --bg-subtle: #272a31;
+      --border-subtle: #2f333b; --border-strong: #6d7585;
+      --text-primary: #eceef2; --text-secondary: #9ea5b3;
+      --accent: #4c9aff; --accent-hover: #74b1ff; --on-accent: #0f141e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg-canvas); color: var(--text-primary); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.45; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+  .brand img { width: 26px; height: 26px; border-radius: 6px; }
+  .logo-dark { display: none; }
+  @media (prefers-color-scheme: dark) { .logo-light { display: none; } .logo-dark { display: block; } }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
+  section { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  h3 { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+  label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 4px; }
+  input, select, textarea { width: 100%; padding: 7px 9px; font: inherit; font-size: 13px; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 6px; }
+  textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn { padding: 7px 14px; font: inherit; font-size: 12px; font-weight: 600; border-radius: 6px; border: 1px solid transparent; cursor: pointer; background: var(--accent); color: var(--on-accent); }
+  .btn:hover { background: var(--accent-hover); }
+  .btn-secondary { background: var(--bg-surface); color: var(--text-primary); border-color: var(--border-subtle); }
+  .btn-secondary:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  pre { margin: 0; padding: 10px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; overflow: auto; max-height: 260px; white-space: pre-wrap; }
 </style>
 </head>
 <body>
-<header>
-  <h1 style="display:flex; align-items:center; gap:10px;"><img src="/assets/logo.png" alt="Muse Local Harness" width="36" height="36" style="border-radius:8px; vertical-align:middle;"> Muse Local Harness — Agent Bridge</h1>
-  <section class="banner" id="status-banner" data-testid="status-banner">
-    <p>
-      <strong>Execution Mode:</strong> <span id="execution-mode" data-testid="execution-mode">loading...</span> |
-      <strong>Read-Only:</strong> <span id="read-only-status" data-testid="read-only-status">...</span> |
-      <strong>Graphify:</strong> <span id="graphify-status" data-testid="graphify-status">false</span>
-    </p>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <img class="logo-light" src="/assets/logo-muse-light.png" alt="Muse Local Harness">
+      <img class="logo-dark" src="/assets/logo-muse-dark.png" alt="Muse Local Harness">
+      <span>Muse Local Harness — Agent Bridge</span>
+    </div>
+    <div class="meta">
+      <span>Mode: <strong id="approval-mode">-</strong></span>
+      <span>Read-only: <strong id="read-only-status">-</strong></span>
+      <select id="active-root" aria-label="Active project root" style="width:auto;"></select>
+      <form method="post" action="/logout" style="margin:0;">
+        <button type="submit" class="btn btn-secondary">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section>
+    <h2>Explore</h2>
     <div class="row">
-      <div class="col">
-        <label for="active-root">Active Repository Root</label>
-        <select id="active-root" data-testid="active-root"></select>
+      <div>
+        <label for="list-rel-path">List directory</label>
+        <input id="list-rel-path" type="text" value=".">
+      </div>
+      <div style="display:flex; align-items:flex-end;">
+        <button type="button" id="list-btn" class="btn btn-secondary">List files</button>
+      </div>
+    </div>
+    <pre id="list-out"></pre>
+
+    <div class="row">
+      <div>
+        <label for="search-pattern">Regex search</label>
+        <input id="search-pattern" type="text" placeholder="e.g. fn main">
       </div>
       <div>
-        <form method="post" action="/logout" style="margin-top: 24px;">
-          <button type="submit" id="logout-btn" data-testid="logout-btn">Sign Out</button>
-        </form>
+        <label for="search-glob">Glob (optional)</label>
+        <input id="search-glob" type="text" placeholder="e.g. *.js">
+      </div>
+      <div style="display:flex; align-items:flex-end;">
+        <button type="button" id="search-btn" class="btn btn-secondary">Search code</button>
       </div>
     </div>
+    <pre id="search-out"></pre>
+
+    <div class="row">
+      <div>
+        <label for="read-path">Read file lines</label>
+        <input id="read-path" type="text" placeholder="src/main.rs">
+      </div>
+      <div>
+        <label for="read-start">Start line</label>
+        <input id="read-start" type="number" min="1" value="1">
+      </div>
+      <div>
+        <label for="read-end">End line</label>
+        <input id="read-end" type="number" min="1" value="120">
+      </div>
+      <div style="display:flex; align-items:flex-end;">
+        <button type="button" id="read-btn" class="btn btn-secondary">Read lines</button>
+      </div>
+    </div>
+    <pre id="read-out"></pre>
   </section>
-</header>
 
-<section id="blackboard-section" data-testid="blackboard-section">
-  <h2>1. Workspace &amp; Blackboard Status</h2>
-  <div class="row">
-    <div class="col">
-      <label for="bb-file">Blackboard File</label>
-      <select id="bb-file" data-testid="bb-file">
-        <option value="MUSE_PLAN.md">MUSE_PLAN.md (Muse-owned)</option>
-        <option value="HANDOFF.md">HANDOFF.md (Tasks &amp; Answers)</option>
-        <option value="DECISIONS.md">DECISIONS.md (Append-Only)</option>
-        <option value="WORKER_NOTES.md">WORKER_NOTES.md (Read-Only)</option>
-        <option value="SESSION_HANDOFF.md">SESSION_HANDOFF.md (Read-Only)</option>
-        <option value="ESCALATION.md">ESCALATION.md (Read-Only)</option>
-      </select>
-    </div>
-    <div>
-      <button type="button" id="bb-load-btn" data-testid="bb-load-btn" style="margin-top: 28px;">Load File</button>
-    </div>
-  </div>
-  <label for="bb-content">File Content</label>
-  <textarea id="bb-content" data-testid="bb-content" rows="8" placeholder="Select a blackboard file and click Load File..."></textarea>
-  <button type="button" id="bb-save-btn" data-testid="bb-save-btn">Save Blackboard Update (Muse Actor)</button>
-  <pre id="bb-status" data-testid="bb-status">Ready.</pre>
-
-  <div id="graph-report-box" class="hidden" data-testid="graph-report-box">
-    <h3>Graphify Report (<code>graphify-out/GRAPH_REPORT.md</code>)</h3>
-    <button type="button" id="load-graph-report-btn" data-testid="load-graph-report-btn">Load GRAPH_REPORT.md</button>
-    <pre id="graph-report-pre" data-testid="graph-report-pre"></pre>
-  </div>
-</section>
-
-<section id="delegate-section" data-testid="delegate-section">
-  <h2>2. Escalate to Tier 2 Orchestrator (DeepSeek / Manual Handoff)</h2>
-  <form id="delegate-form" data-testid="delegate-form">
-    <label for="task-prompt">Task or Blocker Description</label>
-    <textarea id="task-prompt" data-testid="task-prompt" rows="4" required placeholder="Describe the task or blocker to escalate to Tier 2 (DeepSeek / Manual Handoff)..."></textarea>
+  <section>
+    <h2>Edit &amp; write</h2>
+    <h3>Search &amp; replace</h3>
+    <input id="sr-path" type="text" placeholder="Relative file path">
     <div class="row">
-      <div class="col">
-        <label for="task-verify">Verification Command (optional)</label>
-        <input type="text" id="task-verify" data-testid="task-verify" placeholder="e.g. cargo test">
-      </div>
-      <div class="col">
-        <label for="task-effort">Reasoning Effort</label>
-        <select id="task-effort" data-testid="task-effort">
-          <option value="none">none (thinking disabled)</option>
-          <option value="low" selected>low</option>
-          <option value="high">high</option>
-          <option value="max">max</option>
-        </select>
-      </div>
-      <div class="col">
-        <label for="task-budget">Max Cost (USD)</label>
-        <input type="number" id="task-budget" data-testid="task-budget" step="0.01" min="0.01" value="0.25">
-      </div>
-      <div class="col">
-        <label for="task-turns">Max Turns</label>
-        <input type="number" id="task-turns" data-testid="task-turns" min="1" max="100" value="25">
-      </div>
+      <textarea id="sr-old" rows="3" placeholder="Exact unique old block"></textarea>
+      <textarea id="sr-new" rows="3" placeholder="New block"></textarea>
     </div>
-    <button type="submit" id="delegate-submit" data-testid="delegate-submit">Submit Delegated Task</button>
-    <button type="button" id="escalate-btn" data-testid="escalate-btn">Escalate Tier 1 Blocker to Tier 2</button>
-    <button type="button" id="refresh-tasks-btn" data-testid="refresh-tasks-btn">Refresh Task Status</button>
-  </form>
+    <div><button type="button" id="sr-btn" class="btn">Apply search &amp; replace</button></div>
+    <pre id="sr-out"></pre>
 
-  <h3>Active / Latest Task</h3>
-  <label for="task-select">Select Task</label>
-  <select id="task-select" data-testid="task-select"></select>
-  <p><strong>Status:</strong> <span id="task-status" data-testid="task-status">IDLE</span></p>
-  <label>Summary / Notes</label>
-  <pre id="task-summary" data-testid="task-summary">(none)</pre>
-  <label>Verification Output</label>
-  <pre id="task-verify-out" data-testid="task-verify-out">(none)</pre>
-  <label>Git Diff</label>
-  <pre id="task-diff" data-testid="task-diff">(none)</pre>
-</section>
+    <h3>Write file (UTF-8)</h3>
+    <input id="wf-path" type="text" placeholder="Relative file path (e.g. notes.md or app.js)">
+    <textarea id="wf-content" rows="4" placeholder="Full file content..."></textarea>
+    <div><button type="button" id="wf-btn" class="btn">Write file</button></div>
+    <pre id="wf-out"></pre>
+  </section>
 
-<section id="direct-section" data-testid="direct-section">
-  <h2>3. Direct Mode (Tier 1 Muse Primary Worker Tools — $0 API Cost)</h2>
-
-  <h3>List Files</h3>
-  <label for="list-rel-path">Relative Directory</label>
-  <input type="text" id="list-rel-path" data-testid="list-rel-path" value=".">
-  <button type="button" id="list-btn" data-testid="list-btn">List Files</button>
-  <pre id="list-out" data-testid="list-out"></pre>
-
-  <h3>Search Code (Regex)</h3>
-  <div class="row">
-    <div class="col">
-      <label for="search-pattern">Regex Pattern</label>
-      <input type="text" id="search-pattern" data-testid="search-pattern" placeholder="e.g. fn main">
-    </div>
-    <div class="col">
-      <label for="search-glob">File Glob (optional)</label>
-      <input type="text" id="search-glob" data-testid="search-glob" placeholder="e.g. *.rs">
-    </div>
-  </div>
-  <button type="button" id="search-btn" data-testid="search-btn">Search Code</button>
-  <pre id="search-out" data-testid="search-out"></pre>
-
-  <h3>Read File Lines</h3>
-  <div class="row">
-    <div class="col">
-      <label for="read-path">Relative File Path</label>
-      <input type="text" id="read-path" data-testid="read-path" placeholder="e.g. src/main.rs">
-    </div>
-    <div class="col">
-      <label for="read-start">Start Line</label>
-      <input type="number" id="read-start" data-testid="read-start" min="1" value="1">
-    </div>
-    <div class="col">
-      <label for="read-end">End Line</label>
-      <input type="number" id="read-end" data-testid="read-end" min="1" value="120">
-    </div>
-  </div>
-  <button type="button" id="read-btn" data-testid="read-btn">Read Lines</button>
-  <pre id="read-out" data-testid="read-out"></pre>
-
-  <h3>Direct Patch — Search &amp; Replace (Approval-Gated)</h3>
-  <label for="sr-path">Relative File Path</label>
-  <input type="text" id="sr-path" data-testid="sr-path" placeholder="e.g. src/main.rs">
-  <div class="row">
-    <div class="col">
-      <label for="sr-old">Old Block (exact unique match)</label>
-      <textarea id="sr-old" data-testid="sr-old" rows="3"></textarea>
-    </div>
-    <div class="col">
-      <label for="sr-new">New Block</label>
-      <textarea id="sr-new" data-testid="sr-new" rows="3"></textarea>
-    </div>
-  </div>
-  <button type="button" id="sr-btn" data-testid="sr-btn">Apply Search &amp; Replace</button>
-  <pre id="sr-out" data-testid="sr-out"></pre>
-
-  <h3>Direct Patch — Replace Lines (Approval-Gated Fallback)</h3>
-  <div class="row">
-    <div class="col">
-      <label for="rl-path">Relative File Path</label>
-      <input type="text" id="rl-path" data-testid="rl-path" placeholder="e.g. src/main.rs">
-    </div>
-    <div class="col">
-      <label for="rl-start">Start Line</label>
-      <input type="number" id="rl-start" data-testid="rl-start" min="1" value="1">
-    </div>
-    <div class="col">
-      <label for="rl-end">End Line</label>
-      <input type="number" id="rl-end" data-testid="rl-end" min="1" value="1">
-    </div>
-  </div>
-  <label for="rl-new">New Content</label>
-  <textarea id="rl-new" data-testid="rl-new" rows="3"></textarea>
-  <button type="button" id="rl-btn" data-testid="rl-btn">Apply Replace Lines</button>
-  <pre id="rl-out" data-testid="rl-out"></pre>
-
-  <h3>Run Verification / Allowlisted Command</h3>
-  <label for="run-cmd">Command</label>
-  <input type="text" id="run-cmd" data-testid="run-cmd" placeholder="e.g. cargo test">
-  <button type="button" id="run-btn" data-testid="run-btn">Run Command</button>
-  <pre id="run-out" data-testid="run-out"></pre>
-
-  <div id="graphify-query-box" class="hidden" data-testid="graphify-query-box">
-    <h3>Query Graphify</h3>
+  <section>
+    <h2>Run &amp; dev servers</h2>
     <div class="row">
-      <div class="col">
-        <label for="graphify-mode">Mode</label>
-        <select id="graphify-mode" data-testid="graphify-mode">
-          <option value="query">query</option>
-          <option value="path">path</option>
-          <option value="explain">explain</option>
-        </select>
+      <div style="grid-column: span 2;">
+        <label for="run-cmd">Command</label>
+        <input id="run-cmd" type="text" placeholder="e.g. git status">
       </div>
-      <div class="col">
-        <label for="graphify-query">Query</label>
-        <input type="text" id="graphify-query" data-testid="graphify-query">
-      </div>
-      <div class="col">
-        <label for="graphify-target">Target (optional)</label>
-        <input type="text" id="graphify-target" data-testid="graphify-target">
+      <div style="display:flex; align-items:flex-end; gap:8px;">
+        <button type="button" id="run-btn" class="btn">Run</button>
+        <button type="button" id="srv-start-btn" class="btn btn-secondary">Start server</button>
+        <button type="button" id="srv-list-btn" class="btn btn-secondary">List servers</button>
       </div>
     </div>
-    <button type="button" id="graphify-btn" data-testid="graphify-btn">Run Graphify Query</button>
-    <pre id="graphify-out" data-testid="graphify-out"></pre>
-  </div>
-</section>
+    <pre id="run-out"></pre>
+  </section>
 
-<section id="compaction-section" data-testid="compaction-section">
-  <h2>4. Session Compaction</h2>
-  <label for="compact-summary">Session Handoff Summary</label>
-  <textarea id="compact-summary" data-testid="compact-summary" rows="4" placeholder="Summarize current state, verified milestones, and next steps for SESSION_HANDOFF.md..."></textarea>
-  <button type="button" id="compact-btn" data-testid="compact-btn">Compact Session &amp; Archive Handoff</button>
-  <pre id="compact-out" data-testid="compact-out"></pre>
-</section>
+  <section>
+    <h2>Handoff snapshot</h2>
+    <label for="ho-goal">Goal or notes (optional)</label>
+    <textarea id="ho-goal" rows="2" placeholder="Summarize what remains if handing off to another chat/tool..."></textarea>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" id="ho-btn" class="btn btn-secondary">Generate HANDOFF.md</button>
+      <button type="button" id="ho-dismiss-btn" class="btn btn-secondary">Reset stuck counter</button>
+    </div>
+    <pre id="ho-out"></pre>
+  </section>
+</div>
 
 <script>
 (function() {
-  var state = { roots: [], graphifyEnabled: false, tasks: [] };
-
   function el(id) { return document.getElementById(id); }
-
   function api(path, method, body) {
     var opts = { method: method || 'GET', credentials: 'same-origin', headers: {} };
     if (body !== undefined) {
@@ -246,256 +167,74 @@
       opts.body = JSON.stringify(body);
     }
     return fetch(path, opts).then(function(r) {
-      return r.text().then(function(txt) {
-        var data = {};
-        try { data = txt ? JSON.parse(txt) : {}; } catch (e) { data = { raw: txt }; }
-        if (!r.ok) {
-          throw new Error(data.error || ('HTTP ' + r.status));
-        }
+      return r.json().then(function(data) {
+        if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
         return data;
       });
     });
   }
+  function root() { return el('active-root').value; }
 
-  function currentRoot() {
-    return el('active-root').value;
-  }
-
-  function loadHealth() {
-    return api('/api/health', 'GET').then(function(h) {
-      el('execution-mode').textContent = h.execution_mode;
-      el('read-only-status').textContent = String(h.read_only);
-      el('graphify-status').textContent = String(h.graphify_enabled);
-      state.graphifyEnabled = Boolean(h.graphify_enabled);
-      var sel = el('active-root');
-      var prev = sel.value;
-      sel.innerHTML = '';
-      (h.roots || []).forEach(function(r) {
-        var opt = document.createElement('option');
-        opt.value = r;
-        opt.textContent = r;
-        sel.appendChild(opt);
-      });
-      if (prev && (h.roots || []).indexOf(prev) >= 0) {
-        sel.value = prev;
-      }
-      if (state.graphifyEnabled) {
-        el('graph-report-box').classList.remove('hidden');
-        el('graphify-query-box').classList.remove('hidden');
-      } else {
-        el('graph-report-box').classList.add('hidden');
-        el('graphify-query-box').classList.add('hidden');
-      }
+  api('/api/health', 'GET').then(function(h) {
+    el('approval-mode').textContent = h.approval_mode;
+    el('read-only-status').textContent = String(h.read_only);
+    var sel = el('active-root');
+    sel.innerHTML = '';
+    (h.roots || []).forEach(function(r) {
+      var o = document.createElement('option'); o.value = r; o.textContent = r; sel.appendChild(o);
     });
-  }
-
-  function renderSelectedTask() {
-    var id = el('task-select').value;
-    var task = state.tasks.find(function(t) { return t.id === id; }) || state.tasks[0];
-    if (!task) {
-      el('task-status').textContent = 'IDLE';
-      el('task-summary').textContent = '(none)';
-      el('task-verify-out').textContent = '(none)';
-      el('task-diff').textContent = '(none)';
-      return;
-    }
-    el('task-status').textContent = task.status;
-    var summaryText = task.summary || '';
-    if (task.clarification_question) {
-      summaryText = 'CLARIFICATION NEEDED: ' + task.clarification_question + '\n\n' + summaryText;
-    }
-    if (task.escalation_path) {
-      summaryText += '\n\nESCALATION GENERATED: ' + task.escalation_path;
-    }
-    el('task-summary').textContent = summaryText || '(waiting...)';
-    el('task-verify-out').textContent = task.verify_output || '(none)';
-    el('task-diff').textContent = task.git_diff || '(none)';
-  }
-
-  function loadTasks() {
-    return api('/api/tasks', 'GET').then(function(res) {
-      state.tasks = res.tasks || [];
-      var sel = el('task-select');
-      var prev = sel.value;
-      sel.innerHTML = '';
-      state.tasks.forEach(function(t) {
-        var opt = document.createElement('option');
-        opt.value = t.id;
-        opt.textContent = '[' + t.status + '] ' + t.root + ': ' + t.prompt.slice(0, 60);
-        sel.appendChild(opt);
-      });
-      if (prev && state.tasks.some(function(t) { return t.id === prev; })) {
-        sel.value = prev;
-      }
-      renderSelectedTask();
-    });
-  }
-
-  el('task-select').addEventListener('change', renderSelectedTask);
-  el('refresh-tasks-btn').addEventListener('click', loadTasks);
-
-  el('delegate-form').addEventListener('submit', function(ev) {
-    ev.preventDefault();
-    var body = {
-      root: currentRoot(),
-      prompt: el('task-prompt').value,
-      verify_command: el('task-verify').value || null,
-      reasoning_effort: el('task-effort').value,
-      max_cost_usd: parseFloat(el('task-budget').value || '0.25'),
-      max_turns: parseInt(el('task-turns').value || '25', 10)
-    };
-    api('/api/tasks', 'POST', body).then(function(res) {
-      return loadTasks().then(function() {
-        if (res.task && res.task.id) {
-          el('task-select').value = res.task.id;
-          renderSelectedTask();
-        }
-      });
-    }).catch(function(err) {
-      el('task-summary').textContent = 'Error: ' + err.message;
-    });
-  });
-
-  el('escalate-btn').addEventListener('click', function() {
-    var body = {
-      root: currentRoot(),
-      prompt: el('task-prompt').value,
-      verify_command: el('task-verify').value || null,
-      reasoning_effort: el('task-effort').value,
-      max_cost_usd: parseFloat(el('task-budget').value || '0.25'),
-      max_turns: parseInt(el('task-turns').value || '25', 10)
-    };
-    api('/api/tasks/escalate', 'POST', body).then(function(res) {
-      return loadTasks().then(function() {
-        if (res.task && res.task.id) {
-          el('task-select').value = res.task.id;
-          renderSelectedTask();
-        }
-      });
-    }).catch(function(err) {
-      el('task-summary').textContent = 'Error: ' + err.message;
-    });
-  });
-
-  el('sr-btn').addEventListener('click', function() {
-    el('sr-out').textContent = 'Applying patch (may wait for Human Admin approval)...';
-    api('/api/direct/search_replace', 'POST', {
-      root: currentRoot(),
-      rel_path: el('sr-path').value,
-      old_block: el('sr-old').value,
-      new_block: el('sr-new').value
-    }).then(function(res) {
-      el('sr-out').textContent = (res.escalation_recommended ? ('[ESCALATION RECOMMENDED] ' + res.escalation_reason + '\n') : '') + (res.unified_diff || 'Applied.');
-    }).catch(function(err) { el('sr-out').textContent = 'Error: ' + err.message; });
-  });
-
-  el('rl-btn').addEventListener('click', function() {
-    el('rl-out').textContent = 'Replacing lines (may wait for Human Admin approval)...';
-    api('/api/direct/replace_lines', 'POST', {
-      root: currentRoot(),
-      rel_path: el('rl-path').value,
-      start_line: parseInt(el('rl-start').value || '1', 10),
-      end_line: parseInt(el('rl-end').value || '1', 10),
-      new_content: el('rl-new').value
-    }).then(function(res) {
-      el('rl-out').textContent = (res.escalation_recommended ? ('[ESCALATION RECOMMENDED] ' + res.escalation_reason + '\n') : '') + (res.unified_diff || 'Applied.');
-    }).catch(function(err) { el('rl-out').textContent = 'Error: ' + err.message; });
   });
 
   el('list-btn').addEventListener('click', function() {
-    api('/api/direct/list', 'POST', {
-      root: currentRoot(),
-      rel_path: el('list-rel-path').value || '.'
-    }).then(function(res) {
-      el('list-out').textContent = (res.truncated ? '[TRUNCATED]\n' : '') + (res.entries || []).join('\n');
-    }).catch(function(err) { el('list-out').textContent = 'Error: ' + err.message; });
+    api('/api/direct/list', 'POST', { root: root(), rel_path: el('list-rel-path').value || '.' })
+      .then(function(r) { el('list-out').textContent = (r.entries || []).join('\n'); })
+      .catch(function(e) { el('list-out').textContent = 'Error: ' + e.message; });
   });
-
   el('search-btn').addEventListener('click', function() {
-    api('/api/direct/search', 'POST', {
-      root: currentRoot(),
-      pattern: el('search-pattern').value,
-      glob: el('search-glob').value || null
-    }).then(function(res) {
-      var lines = (res.matches || []).map(function(m) {
-        return m.file + ':' + m.line + ': ' + m.text;
-      });
-      el('search-out').textContent = (res.truncated ? '[TRUNCATED]\n' : '') + (lines.join('\n') || '(no matches)');
-    }).catch(function(err) { el('search-out').textContent = 'Error: ' + err.message; });
+    api('/api/direct/search', 'POST', { root: root(), pattern: el('search-pattern').value, glob: el('search-glob').value || null })
+      .then(function(r) { el('search-out').textContent = (r.matches || []).map(function(m) { return m.file + ':' + m.line + ': ' + m.text; }).join('\n') || '(no matches)'; })
+      .catch(function(e) { el('search-out').textContent = 'Error: ' + e.message; });
   });
-
   el('read-btn').addEventListener('click', function() {
-    api('/api/direct/read-lines', 'POST', {
-      root: currentRoot(),
-      rel_path: el('read-path').value,
-      start_line: parseInt(el('read-start').value || '1', 10),
-      end_line: parseInt(el('read-end').value || '120', 10)
-    }).then(function(res) {
-      el('read-out').textContent = res.content || '(empty)';
-    }).catch(function(err) { el('read-out').textContent = 'Error: ' + err.message; });
+    api('/api/direct/read-lines', 'POST', { root: root(), rel_path: el('read-path').value, start_line: parseInt(el('read-start').value || '1', 10), end_line: parseInt(el('read-end').value || '120', 10) })
+      .then(function(r) { el('read-out').textContent = r.content || ''; })
+      .catch(function(e) { el('read-out').textContent = 'Error: ' + e.message; });
   });
-
+  el('sr-btn').addEventListener('click', function() {
+    api('/api/direct/search_replace', 'POST', { root: root(), rel_path: el('sr-path').value, old_block: el('sr-old').value, new_block: el('sr-new').value })
+      .then(function(r) { el('sr-out').textContent = (r.stuck_detected ? ('[STUCK] ' + r.stuck_reason + '\n') : '') + (r.unified_diff || 'Applied.'); })
+      .catch(function(e) { el('sr-out').textContent = 'Error: ' + e.message; });
+  });
+  el('wf-btn').addEventListener('click', function() {
+    api('/api/direct/write_file', 'POST', { root: root(), rel_path: el('wf-path').value, content: el('wf-content').value })
+      .then(function(r) { el('wf-out').textContent = 'Saved ' + r.rel_path + ' (' + r.bytes + ' bytes)'; })
+      .catch(function(e) { el('wf-out').textContent = 'Error: ' + e.message; });
+  });
   el('run-btn').addEventListener('click', function() {
-    el('run-out').textContent = 'Running (may wait for Human Admin approval)...';
-    api('/api/direct/run', 'POST', {
-      root: currentRoot(),
-      command: el('run-cmd').value
-    }).then(function(res) {
-      el('run-out').textContent = 'exit=' + res.exit_code + ' timed_out=' + res.timed_out + '\n' + (res.output || '');
-    }).catch(function(err) { el('run-out').textContent = 'Error: ' + err.message; });
+    api('/api/direct/run', 'POST', { root: root(), command: el('run-cmd').value })
+      .then(function(r) { el('run-out').textContent = (r.stuck_detected ? ('[STUCK] ' + r.stuck_reason + '\n') : '') + 'exit=' + r.exit_code + '\n' + (r.output || ''); })
+      .catch(function(e) { el('run-out').textContent = 'Error: ' + e.message; });
   });
-
-  el('bb-load-btn').addEventListener('click', function() {
-    api('/api/blackboard/read', 'POST', {
-      root: currentRoot(),
-      file: el('bb-file').value
-    }).then(function(res) {
-      el('bb-content').value = res.content || '';
-      el('bb-status').textContent = 'Loaded ' + el('bb-file').value;
-    }).catch(function(err) { el('bb-status').textContent = 'Error: ' + err.message; });
+  el('srv-start-btn').addEventListener('click', function() {
+    api('/api/direct/server/start', 'POST', { root: root(), command: el('run-cmd').value })
+      .then(function(r) { el('run-out').textContent = JSON.stringify(r, null, 2); })
+      .catch(function(e) { el('run-out').textContent = 'Error: ' + e.message; });
   });
-
-  el('bb-save-btn').addEventListener('click', function() {
-    api('/api/blackboard/write', 'POST', {
-      root: currentRoot(),
-      file: el('bb-file').value,
-      content: el('bb-content').value
-    }).then(function(res) {
-      el('bb-status').textContent = res.message || 'Saved.';
-    }).catch(function(err) { el('bb-status').textContent = 'Error: ' + err.message; });
+  el('srv-list-btn').addEventListener('click', function() {
+    api('/api/direct/server/list', 'GET')
+      .then(function(r) { el('run-out').textContent = JSON.stringify(r, null, 2); })
+      .catch(function(e) { el('run-out').textContent = 'Error: ' + e.message; });
   });
-
-  el('compact-btn').addEventListener('click', function() {
-    api('/api/blackboard/compact', 'POST', {
-      root: currentRoot(),
-      summary: el('compact-summary').value
-    }).then(function(res) {
-      el('compact-out').textContent = JSON.stringify(res, null, 2);
-    }).catch(function(err) { el('compact-out').textContent = 'Error: ' + err.message; });
+  el('ho-btn').addEventListener('click', function() {
+    api('/api/handoff', 'POST', { root: root(), goal: el('ho-goal').value || null, write_to_file: true })
+      .then(function(r) { el('ho-out').textContent = r.markdown || ''; })
+      .catch(function(e) { el('ho-out').textContent = 'Error: ' + e.message; });
   });
-
-  el('load-graph-report-btn').addEventListener('click', function() {
-    api('/api/fs/read', 'POST', {
-      root: currentRoot(),
-      rel_path: 'graphify-out/GRAPH_REPORT.md'
-    }).then(function(res) {
-      el('graph-report-pre').textContent = res.content || '';
-    }).catch(function(err) { el('graph-report-pre').textContent = 'Error: ' + err.message; });
+  el('ho-dismiss-btn').addEventListener('click', function() {
+    api('/api/stuck/dismiss', 'POST', { root: root() })
+      .then(function() { el('ho-out').textContent = 'Stuck counter reset.'; })
+      .catch(function(e) { el('ho-out').textContent = 'Error: ' + e.message; });
   });
-
-  el('graphify-btn').addEventListener('click', function() {
-    api('/api/direct/graphify', 'POST', {
-      root: currentRoot(),
-      mode: el('graphify-mode').value,
-      query: el('graphify-query').value,
-      target: el('graphify-target').value || null
-    }).then(function(res) {
-      el('graphify-out').textContent = res.output || '';
-    }).catch(function(err) { el('graphify-out').textContent = 'Error: ' + err.message; });
-  });
-
-  loadHealth().then(loadTasks);
-  setInterval(loadTasks, 3000);
 })();
 </script>
 </body>
