@@ -29,23 +29,28 @@ Muse AI has its own cloud computer and can read this repository directly. Open a
 
 ## First-Time Setup
 
-### 1. Download and run the app
-Download **`muse-local-harness.exe`** from the [latest GitHub Release](https://github.com/Deanx270/muse-local-harness/releases/latest) (each release is built automatically from this repo's source with a matching `.sha256` checksum), then double-click it to start.
+### 1. Install and start the app
+Download **`muse-local-harness-setup.exe`** from the [latest GitHub Release](https://github.com/Deanx270/muse-local-harness/releases/latest) (each release includes matching `.sha256` checksums and a portable `muse-local-harness.exe` option), then run it.
 
-> Because the `.exe` is unsigned, Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway** (or build from source below if you prefer).
+- Installs **per-user** (no Administrator prompt needed) to `%LOCALAPPDATA%\Programs\Muse Local Harness`.
+- Adds **Muse Local Harness** to the **Start Menu** so you can press the **Windows key** and search for it anytime.
+- Offers an optional **start automatically when I sign in to Windows** checkbox (on by default) and clean uninstall via Windows **Settings → Apps**.
 
-A small **M** icon appears in your Windows System Tray (near the clock). Double-click it anytime to open the dashboard at **`http://127.0.0.1:18791`**.
+> Because the installer and `.exe` are unsigned, Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway** (or build from source below if you prefer).
+
+When launched, an **orange M** icon appears in your Windows System Tray (near the clock — distinct from the official blue Muse app). Double-click it anytime to open the dashboard at **`http://127.0.0.1:18791`**.
 
 <details>
-<summary>Prefer to build from source instead?</summary>
+<summary>Prefer the portable <code>.exe</code> or building from source?</summary>
 
+- **Portable:** Download `muse-local-harness.exe` from the [latest GitHub Release](https://github.com/Deanx270/muse-local-harness/releases/latest), place it in a folder you won't accidentally delete, and double-click it (note: Windows Search only indexes Start Menu shortcuts, so use the installer if you want it searchable).
+- **Build from source:**
 ```powershell
 git clone https://github.com/Deanx270/muse-local-harness.git
 cd muse-local-harness
 cargo build --release
-Start-Process -FilePath ".\target\release\muse-local-harness.exe"
+Start-Process -FilePath ".\target\release\muse-local-harness.exe" -ArgumentList "--open-dashboard"
 ```
-
 Stop the running app first before rebuilding, otherwise Windows blocks overwriting the `.exe`.
 
 </details>
@@ -110,6 +115,7 @@ If you also use the official Muse for Windows app: let it handle large external 
 
 ## Troubleshooting
 
+- **Muse says the harness isn't running / unreachable (`502` or connection error):** Press the **Windows key**, type **`Muse Local Harness`**, and click it (wait for the orange **M** icon in the System Tray). If it's already running, check that **Tailscale** is open and signed in.
 - **Muse gets `401 Unauthorized`:** Check that you're using the `https://...ts.net` URL from `tailscale serve status` (not `http://...:18790`) and re-enter the `mlh_...` token in Muse's secure credential prompt.
 - **Muse gets `403 Forbidden`:** Make sure your exact MagicDNS hostname is listed in **Settings → Advanced network & activity log → Extra agent hostnames**, or verify the folder is writable (not in Safe Read-Only mode).
 - **Dashboard says `Path not found`:** Open **Projects → Edit** and update the folder path if you moved the repository.

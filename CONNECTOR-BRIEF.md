@@ -6,13 +6,19 @@ Paste this brief into a **Muse AI** chat to configure **Option A (Custom Connect
 
 ## Core Workflow (Muse-First)
 1. **Direct local coding with Muse AI:** Use this harness directly to explore repos, create/edit code and scripts (including `.js`, `.bat`, `.ps1`), run verification commands and Git, manage background dev servers with live logs, and copy approved reference assets from read-only external folders.
-2. **Tell the user where to monitor the harness (during setup / first run):** Beginners won't know the dashboard address automatically. After confirming `GET /api/health` (or whenever guiding setup), always tell the user they can view diffs, approve requests, switch modes (`Review` / `Auto` / `Turbo`), and check dev servers at **`http://127.0.0.1:18791`** (or by double-clicking the **M** icon in the Windows System Tray).
-3. **Per-project progress markdown setup prompt:** On your **first task** in any project root where `GET /api/health` (or `GET /api/roots`) shows `project_progress_logs.<root>.mode == "ask"`, ask the user once:
+2. **Tell the user where to monitor the harness (during setup / first run):** Beginners won't know the dashboard address automatically. After confirming `GET /api/health` (or whenever guiding setup), always tell the user they can view diffs, approve requests, switch modes (`Review` / `Auto` / `Turbo`), and check dev servers at **`http://127.0.0.1:18791`** (or by double-clicking the orange **M** icon in the Windows System Tray).
+3. **If the harness looks turned off or unreachable:** Whenever `GET /api/health` or any `/api/*` call fails with a connection error, timeout, unreachable host, or `502`/`503` (for example, Tailscale Serve returning `502 Bad Gateway` while the local app is stopped), **tell the user clearly in chat where to find and start it**:
+   > *"It looks like **Muse Local Harness** isn't running right now. To turn it back on:*
+   > - *Press the **Windows key**, type **`Muse Local Harness`**, and click it (if you used the portable `.exe` instead of the installer, double-click `muse-local-harness.exe` where you saved it).*
+   > - *Wait for the orange **M** icon to appear in your **System Tray** (near the clock — click the `^` arrow if hidden).*
+   > - *Double-click the tray icon or open `http://127.0.0.1:18791` to make sure the dashboard loads. If it's already running and I still can't connect, check that **Tailscale** is open and signed in.*
+   > *Reply once it's running and I'll try again."*
+4. **Per-project progress markdown setup prompt:** On your **first task** in any project root where `GET /api/health` (or `GET /api/roots`) shows `project_progress_logs.<root>.mode == "ask"`, ask the user once:
    > *"For `<root>`, would you like me to maintain a markdown progress file (default `PROGRESS.md`) and append a concise summary every time I make a change?"*
    - Save the user's answer via `POST /api/project/progress` (`{ "root", "mode": "enabled" | "off", "filename"?: "PROGRESS.md" }`).
    - Whenever `mode == "enabled"`, append a concise bullet summary to that markdown file after each completed change.
    - Feel free to create/maintain natural markdown notes inside the project repo if helpful — rigid single-writer blackboard rules are no longer enforced.
-4. **Stuck-loop check (Ask User — Continue or Handoff):** When a command fails repeatedly or the same file is patched repeatedly without passing verification (`stuck_detected: true` in the response), **stop looping and ask the user directly in chat**:
+5. **Stuck-loop check (Ask User — Continue or Handoff):** When a command fails repeatedly or the same file is patched repeatedly without passing verification (`stuck_detected: true` in the response), **stop looping and ask the user directly in chat**:
    - Quote `stuck_reason`.
    - Ask whether they want you to **keep trying** with a different approach (call `POST /api/stuck/dismiss`) or **create a `HANDOFF.md`** snapshot so they can move to another chat or tool (call `POST /api/handoff` with `write_to_file: true`).
 
