@@ -11,17 +11,18 @@ mod win_impl {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
-        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-        NIM_MODIFY, NOTIFYICONDATAW,
+        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+        NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
+        NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
         DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
         LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
         TrackPopupMenu, TranslateMessage, HICON, IDC_ARROW, IDI_APPLICATION, MF_CHECKED,
-        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_RBUTTONUP, WM_USER, WNDCLASSW,
+        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+        SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY,
+        WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_USER, WNDCLASSW,
     };
 
     use crate::config::ApprovalMode;
@@ -97,6 +98,30 @@ mod win_impl {
             &mut nid.szTip,
             &format!("Muse Local Harness — {}", mode_label(mode)),
         );
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    fn show_startup_notification(hwnd: HWND, balloon_icon: HICON, is_custom: bool, admin_url: &str) {
+        let mut nid: NOTIFYICONDATAW = unsafe { zeroed() };
+        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = TRAY_ICON_ID;
+        nid.uFlags = NIF_INFO;
+        copy_wide_into(&mut nid.szInfoTitle, "Muse Local Harness is running");
+        copy_wide_into(
+            &mut nid.szInfo,
+            &format!(
+                "Click here or double-click the orange M tray icon (^ if hidden) to open {admin_url}"
+            ),
+        );
+        if is_custom && !balloon_icon.is_null() {
+            nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
+            nid.hBalloonIcon = balloon_icon;
+        } else {
+            nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        }
         unsafe {
             Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -283,7 +308,7 @@ mod win_impl {
         match msg {
             WM_TRAY_CALLBACK => {
                 let ev = (lparam as u32) & 0xFFFF;
-                if ev == WM_LBUTTONDBLCLK {
+                if ev == WM_LBUTTONDBLCLK || ev == NIN_BALLOONUSERCLICK {
                     handle_command(CMD_OPEN_ADMIN);
                 } else if ev == WM_RBUTTONUP {
                     show_context_menu(hwnd);
@@ -368,6 +393,19 @@ mod win_impl {
                 LoadIconW(null_mut(), IDI_APPLICATION)
             };
 
+            let lg_cx = GetSystemMetrics(SM_CXICON).max(32);
+            let lg_cy = GetSystemMetrics(SM_CYICON).max(32);
+            let balloon_icon = CreateIconFromResourceEx(
+                TRAY_ICON_PNG.as_ptr(),
+                TRAY_ICON_PNG.len() as u32,
+                1,
+                0x0003_0000,
+                lg_cx,
+                lg_cy,
+                0,
+            );
+            let has_balloon_icon = !balloon_icon.is_null();
+
             let current_mode = state.config_snapshot().approval_mode;
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -381,6 +419,12 @@ mod win_impl {
                 &format!("Muse Local Harness — {}", mode_label(current_mode)),
             );
             Shell_NotifyIconW(NIM_ADD, &nid);
+            show_startup_notification(
+                hwnd,
+                if has_balloon_icon { balloon_icon } else { hicon },
+                has_balloon_icon || is_custom,
+                &admin_url,
+            );
 
             TRAY_CTX.with(|c| {
                 *c.borrow_mut() = Some(TrayContext {
@@ -398,6 +442,9 @@ mod win_impl {
                 DispatchMessageW(&msg);
             }
 
+            if has_balloon_icon {
+                DestroyIcon(balloon_icon);
+            }
             if is_custom {
                 DestroyIcon(hicon);
             }
